@@ -9,8 +9,8 @@
  * - Instant single-keypress selection (no Enter needed in a TTY) + screen clear on transitions
  */
 import os from 'node:os';
+import readline from 'node:readline';
 import { spawnSync } from 'node:child_process';
-import { createTerminalPrompts } from './terminal-setup.js';
 import { terminalColors } from './terminal-ui.js';
 import { normalizeRelayUrl } from './transport/relay-url.js';
 import { loadCredentials, clearCredentials, type DeviceCredentials } from './transport/pairing.js';
@@ -84,6 +84,13 @@ export interface ManagerDeps {
   disablePdf?: (removeFiles?: boolean) => { ok: boolean; status: PdfBrowserStatus; message: string };
 }
 
+export class ManagerAbortError extends Error {
+  constructor() {
+    super('Cancelled by operator (Ctrl+C).');
+    this.name = 'ManagerAbortError';
+  }
+}
+
 const RULE_WIDTH = 62;
 
 /** Build the CLI arguments that `Start Agent` passes to `cli.js` from saved preferences. */
@@ -98,7 +105,8 @@ export function buildManagerLaunchArgs(
 
   if (relay) args.push('--relay', relay);
   if (name) args.push('--name', name);
-  if (prefs.permissionProfile === 'lab-networking') args.push('--lab-mode');
+  if (prefs.permissionProfile === 'unrestricted') args.push('--unrestricted');
+  else if (prefs.permissionProfile === 'lab-networking') args.push('--lab-mode');
   if (!prefs.openBrowser) args.push('--no-browser');
   if (!prefs.enablePlugins) args.push('--no-plugins');
   if ((platform === 'linux' || platform === 'win32' || platform === 'darwin') && prefs.detachByDefault) {
@@ -143,13 +151,40 @@ function brcLogo(version: string, platform: NodeJS.Platform, color: boolean): st
 function createInteractiveIO(color: boolean): ManagerIO {
   const isTTY = !!process.stdin.isTTY && !!process.stdout.isTTY;
 
+  const askLine = (prompt: string): Promise<string | null> => {
+    return new Promise((resolve, reject) => {
+      const rl = readline.createInterface({
+        input: process.stdin,
+        output: process.stdout,
+        terminal: isTTY,
+      });
+      let settled = false;
+      const done = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        rl.close();
+        fn();
+      };
+      rl.once('SIGINT', () => {
+        process.stdout.write('\n');
+        done(() => reject(new ManagerAbortError()));
+      });
+      rl.once('close', () => {
+        done(() => resolve(null));
+      });
+      // rl.question tracks prompt length properly so Backspace never erases the prompt text.
+      rl.question(prompt, (answer) => {
+        done(() => resolve(answer));
+      });
+    });
+  };
+
   const readSingleKey = (prompt: string): Promise<string | null> => {
-    process.stdout.write(prompt);
     if (!isTTY || typeof process.stdin.setRawMode !== 'function') {
-      const p = createTerminalPrompts(process.stdin, process.stdout);
-      return p.ask('').finally(() => p.close());
+      return askLine(prompt);
     }
-    return new Promise((resolve) => {
+    process.stdout.write(prompt);
+    return new Promise((resolve, reject) => {
       const wasRaw = !!process.stdin.isRaw;
       const wasPaused = process.stdin.isPaused();
       let settled = false;
@@ -170,11 +205,19 @@ function createInteractiveIO(color: boolean): ManagerIO {
         resolve(val);
       };
 
+      const abort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        process.stdout.write('\n');
+        reject(new ManagerAbortError());
+      };
+
       const onEnd = () => finish(null);
       const onData = (chunk: Buffer | string) => {
         const s = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
         if (!s) return;
-        if (s === '\x03') { finish('0'); return; }
+        if (s === '\x03') { abort(); return; }
         if (s.startsWith('\x1b')) return;
         const ch = s[0];
         if (ch === '\r' || ch === '\n') { finish(''); return; }
@@ -190,13 +233,8 @@ function createInteractiveIO(color: boolean): ManagerIO {
   };
 
   return {
-    async ask(prompt: string): Promise<string | null> {
-      const p = createTerminalPrompts(process.stdin, process.stdout);
-      try {
-        return await p.ask(prompt);
-      } finally {
-        p.close();
-      }
+    ask(prompt: string): Promise<string | null> {
+      return askLine(prompt);
     },
     readKey(prompt: string): Promise<string | null> {
       return readSingleKey(prompt);
@@ -253,9 +291,11 @@ export function renderManagerDashboard(opts: {
       ? c('connected', '1;92', color)
       : c(relayState, '1;93', color);
 
-  const profileText = activeProfile === 'lab-networking'
-    ? c(activeProfile, '1;95', color)
-    : c(activeProfile, '1;97', color);
+  const profileText = activeProfile === 'unrestricted'
+    ? c(activeProfile, '1;91', color)
+    : activeProfile === 'lab-networking'
+      ? c(activeProfile, '1;95', color)
+      : c(activeProfile, '1;97', color);
 
   const lines = [
     brcLogo(version, platform, color),
@@ -274,7 +314,7 @@ export function renderManagerDashboard(opts: {
     '',
     opt('1', 'Agent Control', 'start, stop, restart, status, logs', color),
     opt('2', 'Connection & Identity', 'relay URL, device name, pairing', color),
-    opt('3', 'Features & Modes', '--detach, --lab-mode, browser, plugins, PDF', color),
+    opt('3', 'Features & Modes', '--detach, --lab-mode, --unrestricted, browser, plugins, PDF', color),
     opt('4', 'Permissions & Scopes', 'profiles & local capability groups', color),
     opt('5', 'Permitted Directories', 'allowedDirectories & OS scope', color),
     opt('6', 'Updates & Maintenance', 'check & install @belboy47/brc-agent', color),
@@ -299,6 +339,8 @@ export function renderFeaturesSummary(opts: {
   const p = config.preferences;
   const savedLab = p.permissionProfile === 'lab-networking';
   const liveLab = running ? record?.mode === 'lab' : undefined;
+  const savedUnrestricted = p.permissionProfile === 'unrestricted';
+  const liveUnrestricted = running ? record?.profile === 'unrestricted' : undefined;
 
   const badge = (on: boolean) => (on ? c('ENABLED', '1;92', color) : c('DISABLED', '90', color));
   const fmt = (savedOn: boolean, liveOn?: boolean): string => {
@@ -317,12 +359,13 @@ export function renderFeaturesSummary(opts: {
     sectionTitle('Features & Modes', color),
     opt('1', 'Detached execution', `[--detach]             ${fmt(p.detachByDefault, running ? true : undefined)}`, color),
     opt('2', 'Laboratory mode', `[--lab-mode]           ${fmt(savedLab, liveLab)}`, color),
-    opt('3', 'Browser pairing', `[--no-browser]         ${badge(p.openBrowser)}`, color),
-    opt('4', 'Default plugins', `[--no-plugins]         ${badge(p.enablePlugins)}`, color),
-    opt('5', 'PDF browser ext', `[--enable-pdf-browser] ${pdfLabel}`, color),
-    opt('6', 'Restore defaults', 'reset features & permissions to standard', color),
+    opt('3', 'Unrestricted mode', `[--unrestricted]       ${fmt(savedUnrestricted, liveUnrestricted)}`, color),
+    opt('4', 'Browser pairing', `[--no-browser]         ${badge(p.openBrowser)}`, color),
+    opt('5', 'Default plugins', `[--no-plugins]         ${badge(p.enablePlugins)}`, color),
+    opt('6', 'PDF browser ext', `[--enable-pdf-browser] ${pdfLabel}`, color),
+    opt('7', 'Restore defaults', 'reset features & permissions to standard', color),
     '',
-    opt('0', 'Back', 'return to main menu', color),
+    opt('0', 'Back', 'return to main menu (or press Enter)', color),
     '',
     rule(color),
   ].join('\n');
@@ -464,7 +507,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
       ].join('\n'));
 
       const choice = await readMenuKey('Enter choice [0-5]');
-      if (choice === null || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
+      if (choice === null || choice.trim() === '' || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
       const cChoice = choice.trim();
 
       if (cChoice === '1') {
@@ -510,7 +553,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
       ].join('\n'));
 
       const choice = await readMenuKey('Enter choice [0-2]');
-      if (choice === null || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
+      if (choice === null || choice.trim() === '' || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
       const cChoice = choice.trim();
 
       if (cChoice === '1') {
@@ -592,7 +635,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
       ].join('\n'));
 
       const choice = await readMenuKey('Enter choice [0-3]');
-      if (choice === null || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
+      if (choice === null || choice.trim() === '' || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
       const cChoice = choice.trim();
 
       if (cChoice === '1') {
@@ -689,7 +732,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
       ].join('\n'));
 
       const choice = await readMenuKey('Enter choice [0-6]');
-      if (choice === null || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
+      if (choice === null || choice.trim() === '' || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
       const cChoice = choice.trim();
 
       if (cChoice === '1') {
@@ -812,8 +855,8 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
         color,
       }));
 
-      const choice = await readMenuKey('Enter choice [0-6]');
-      if (choice === null || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
+      const choice = await readMenuKey('Enter choice [0-7]');
+      if (choice === null || choice.trim() === '' || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
       const cChoice = choice.trim();
 
       if (cChoice === '1') {
@@ -847,13 +890,34 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
           }
         }
       } else if (cChoice === '3') {
+        const currentlyUnrestricted = cfg.preferences.permissionProfile === 'unrestricted';
+        if (currentlyUnrestricted) {
+          updateLocalConfig(({ preferences }) => {
+            preferences.permissionProfile = 'standard';
+          }, deps.brcHome, platform);
+          io.write(okMsg('Unrestricted mode (--unrestricted) DISABLED (reverted to standard profile).', color));
+          await offerControlledRestart('Unrestricted mode disabled.');
+          await pauseScreen();
+        } else {
+          io.write('\n' + warnMsg('WARNING: Unrestricted mode disables BRC command blocklist & directory allowlist.', color));
+          io.write(infoMsg('Relay authentication, device enrollment, and OS user/group permissions remain active.', color));
+          if (await confirm('Explicitly enable unrestricted mode (--unrestricted) locally on this host?')) {
+            updateLocalConfig(({ preferences }) => {
+              preferences.permissionProfile = 'unrestricted';
+            }, deps.brcHome, platform);
+            io.write(okMsg('Unrestricted mode (--unrestricted) ENABLED.', color));
+            await offerControlledRestart('Unrestricted mode enabled.');
+            await pauseScreen();
+          }
+        }
+      } else if (cChoice === '4') {
         const next = !cfg.preferences.openBrowser;
         updateLocalConfig(({ preferences }) => {
           preferences.openBrowser = next;
         }, deps.brcHome, platform);
         io.write(okMsg(`Browser pairing set to ${next ? 'ENABLED' : 'DISABLED (--no-browser)'}.`, color));
         await pauseScreen();
-      } else if (cChoice === '4') {
+      } else if (cChoice === '5') {
         const next = !cfg.preferences.enablePlugins;
         updateLocalConfig(({ preferences }) => {
           preferences.enablePlugins = next;
@@ -861,7 +925,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
         io.write(okMsg(`Default plugins set to ${next ? 'ENABLED' : 'DISABLED (--no-plugins)'}.`, color));
         await offerControlledRestart('Plugin preference updated.');
         await pauseScreen();
-      } else if (cChoice === '5') {
+      } else if (cChoice === '6') {
         if (pdf.enabled) {
           const remove = await confirm('Disable PDF browser extension. Also remove cached files from disk?');
           const res = doDisablePdf(remove);
@@ -875,7 +939,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
             await pauseScreen();
           }
         }
-      } else if (cChoice === '6') {
+      } else if (cChoice === '7') {
         if (await confirm('Restore all feature & permission defaults (standard profile, detached ON, plugins OFF, PDF browser OFF)?')) {
           updateLocalConfig(({ preferences }) => {
             preferences.permissionProfile = 'standard';
@@ -909,7 +973,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
       ].join('\n'));
 
       const choice = await readMenuKey('Enter choice [0-1]');
-      if (choice === null || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
+      if (choice === null || choice.trim() === '' || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
       if (choice.trim() !== '1') continue;
 
       io.write('\n' + infoMsg('Checking npm registry for @belboy47/brc-agent updates...', color));
@@ -971,7 +1035,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
       }
       const creds = loadCreds();
       const status = getStatus();
-      const relayState = status.running ? detectRelayStateFromLog(paths) : 'n/a';
+      const relayState = status.running ? (status.record?.relayState ?? detectRelayStateFromLog(paths)) : 'n/a';
 
       io.write(renderManagerDashboard({
         version: deps.version,
@@ -1018,6 +1082,12 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
         return 0;
       }
     }
+  } catch (err) {
+    if (err instanceof ManagerAbortError) {
+      io.write(infoMsg('Cancelled (Ctrl+C). Any unfinalized changes were discarded.', color));
+      return 130;
+    }
+    throw err;
   } finally {
     if (ownedIO) io.close();
   }

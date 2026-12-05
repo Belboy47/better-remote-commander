@@ -46,6 +46,7 @@ import {
   registerDetachedProcess,
   removeStateFileIfUnownedOrMatching,
   stopDetachedAgent,
+  updateDetachedRelayState,
   validateDetachLaunch,
 } from './runtime/detach.js';
 
@@ -92,6 +93,8 @@ if (flag('help') || process.argv.includes('-h')) {
     '                                 + authorized firewall/networking tools (iptables/nft/ufw/ip/tc',
     '                                 on Linux; netsh/route/ipconfig/wg on Windows); unrelated',
     '                                 blocklist protections remain active; never persisted',
+    '  --unrestricted                 local opt-in: disables BRC command blocklist & directory allowlist',
+    '                                 (relay auth & OS user permissions remain active; never remote)',
     '',
     'Detached execution & lifecycle (Linux, Windows & macOS):',
     '  --detach                       complete local authorization/pairing, then detach so the',
@@ -222,6 +225,7 @@ if (flag('restart')) {
 const detachMode = flag('detach');
 const detachedWorker = process.argv.includes(DETACH_WORKER_FLAG);
 const labMode = flag('lab-mode');
+const unrestrictedMode = flag('unrestricted');
 
 if (detachMode) {
   try {
@@ -310,7 +314,11 @@ if (flag('install-service') || flag('uninstall-service')) {
 
 // --allow-dir <path> (repeatable): restrict tools to these directories (agent-side policy, persisted in config)
 const allowDirs = process.argv.flatMap((a, i, all) => (a === '--allow-dir' && all[i + 1] ? [all[i + 1]] : []));
-if (labMode) {
+if (unrestrictedMode) {
+  const { configManager } = await import('./core/config-manager.js');
+  configManager.enableUnrestrictedSession();
+  console.log('UNRESTRICTED MODE: local operator disabled BRC command blocklist & directory allowlist for this session; relay auth and OS permissions remain active.');
+} else if (labMode) {
   const { configManager } = await import('./core/config-manager.js');
   configManager.enableLabSession();
   console.log('LAB MODE: temporary Linux / scope + authorized networking/firewall commands; unrelated blocklist rules and relay authentication remain active.');
@@ -403,6 +411,7 @@ if (detachedWorker) {
   registerDetachedProcess({
     mode: labMode ? 'lab' : 'standard',
     profile: eff.profile,
+    relayState: 'connecting',
     authorizedCapabilities: eff.authorizedCapabilities,
     effectiveAllowedDirectories: eff.filesystemScope === 'root' ? ['/'] : eff.filesystemScope,
     name: creds.name,
@@ -470,7 +479,13 @@ function start(c: DeviceCredentials): void {
   const next: WsClient = new WsClient({
     relayUrl: c.relayUrl, token: c.deviceToken, deviceId: c.deviceId, name: c.name,
     agentVersion: AGENT_VERSION, coreVersion: CORE_VERSION, tools, callTool, log,
-    onConnected: () => { if (!pluginSetupStarted) setImmediate(startPluginSetup); },
+    onConnected: () => {
+      if (detachedWorker) updateDetachedRelayState('connected');
+      if (!pluginSetupStarted) setImmediate(startPluginSetup);
+    },
+    onDisconnected: () => {
+      if (detachedWorker) updateDetachedRelayState('reconnecting');
+    },
     onUnauthorized: async () => {
       if (shuttingDown || client !== next) return true;
       if (c.pairedAt === 'manual') return false;

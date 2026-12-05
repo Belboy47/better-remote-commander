@@ -62,6 +62,7 @@ class ConfigManager {
   private initialized = false;
   // Runtime-only policy. Never save this overlay to config.json.
   private labSession = false;
+  private unrestrictedSession = false;
   private _isFirstRun = false; // Track if this is the first run (config was just created)
   // Serializes all disk writes so concurrent saves can't corrupt config.json.
   private writeChain: Promise<void> = Promise.resolve();
@@ -371,7 +372,13 @@ class ConfigManager {
       ),
       savedAllowedDirectories: Array.isArray(this.config.allowedDirectories) ? this.config.allowedDirectories : [],
       labSessionActive: this.labSession,
+      unrestrictedSessionActive: this.unrestrictedSession,
     });
+  }
+
+  /** Called by the local CLI before connecting; not exposed as a tool. */
+  enableUnrestrictedSession(): void {
+    this.unrestrictedSession = true;
   }
 
   /**

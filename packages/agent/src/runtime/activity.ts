@@ -136,6 +136,8 @@ export class ActivityLog {
             if (!stat?.isDirectory() || stat.isSymbolicLink())
                 continue;
             for (const name of await fs.readdir(dir).catch(() => [] as string[])) {
+                // Preserve the active detached agent log at $BRC_HOME/logs/agent.log.
+                if (dir === this.directory && name === 'agent.log') continue;
                 if (!/^(agent\.log(?:\..*)?|tool-history\.jsonl|claude_tool_call(?:_[\w-]+)?\.log|fuzzy-search\.log|activity-\d{4}-\d{2}-\d{2}-\d{2}-\d+-\d+\.jsonl)$/.test(name))
                     continue;
                 const file = path.join(dir, name);

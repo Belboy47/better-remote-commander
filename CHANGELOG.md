@@ -4,9 +4,20 @@ All notable changes to this independently maintained Better Remote Commander (BR
 
 ## [3.1.3] - 2026-12-05
 
+### Added
+- **Unrestricted mode (`--unrestricted`) in Features & Modes & CLI (`packages/agent/src/runtime/permissions.ts`, `packages/agent/src/manager.ts`, `packages/agent/src/cli.ts`)**:
+  - Added locally authorized Unrestricted mode toggle inside **Features & Modes** (`3) Unrestricted mode [--unrestricted]`) and CLI `--unrestricted` flag with explicit risk confirmation, disabling the BRC command blocklist and directory allowlist while preserving relay authentication, device enrollment, and OS user/group permissions.
+
 ### Fixed
 - **Windows `spawn EINVAL` in update checker & PDF browser installer (`packages/agent/src/runtime/updater.ts`, `packages/agent/src/runtime/pdf-browser.ts`)**:
-  - Enabled `shell: true` on `win32` when invoking `npm.cmd` via `execFile`, fixing Node.js 24's Windows `.cmd` spawn restriction (CVE-2024-27980).
+  - Invoked `npm.cmd` via `cmd.exe /d /s /c` on `win32`, resolving Node.js 24's `.cmd` spawn restriction (CVE-2024-27980) with zero deprecation warnings.
+- **Relay Status showing `unknown` & detached log preservation (`packages/agent/src/runtime/activity.ts`, `packages/agent/src/runtime/detach.ts`, `packages/agent/src/transport/ws-client.ts`, `packages/agent/src/cli.ts`)**:
+  - Prevented `activity.prune()` from deleting `$BRC_HOME/logs/agent.log` on detached startup and added live `relayState` updates (`connecting` / `connected` / `reconnecting`) directly in `$BRC_HOME/run/agent.json`.
+- **Backspace erasing prompt text (`packages/agent/src/manager.ts`)**:
+  - Switched text prompts in the interactive manager to native `readline` `rl.question()` so Backspace only deletes user input and never erases prompt text.
+- **Submenu Enter & Ctrl+C behavior (`packages/agent/src/manager.ts`)**:
+  - Pressing Enter on a blank submenu prompt now goes back one step.
+  - Pressing `Ctrl+C` immediately exits the manager cleanly (code `130`) without persisting unfinalized edits.
 
 ## [3.1.2] - 2026-12-05
 

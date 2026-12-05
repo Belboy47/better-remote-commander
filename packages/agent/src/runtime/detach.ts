@@ -26,6 +26,7 @@ export interface DetachedAgentRecord {
   winCreationDate?: string;
   mode: 'standard' | 'lab';
   profile?: string;
+  relayState?: string;
   authorizedCapabilities?: string[];
   effectiveAllowedDirectories?: string[];
   name: string;
@@ -300,7 +301,7 @@ export function buildDetachedChildArgs(
   ];
   if (resolved.labMode) args.push('--lab-mode');
 
-  const passthroughFlags = new Set(['--no-plugins', '--debug', '--compact', '--verbose']);
+  const passthroughFlags = new Set(['--no-plugins', '--debug', '--compact', '--verbose', '--unrestricted']);
   for (let i = 0; i < originalArgv.length; i++) {
     const a = originalArgv[i];
     if (passthroughFlags.has(a)) {
@@ -518,6 +519,17 @@ export function formatUptime(startedAtIso: string, nowMs = Date.now()): string {
   return parts.join(' ');
 }
 
+export function updateDetachedRelayState(
+  relayState: string,
+  paths: DetachPaths = getDetachPaths(),
+): void {
+  try {
+    const current = readDetachedRecord(paths);
+    if (!current || current.pid !== process.pid) return;
+    writePrivateJsonAtomic(paths.stateFile, { ...current, relayState });
+  } catch { /* best effort */ }
+}
+
 export function getDetachedStatus(
   paths: DetachPaths = getDetachPaths(),
   inspector: ProcessInspector = {},
@@ -539,7 +551,7 @@ export function getDetachedStatus(
     };
   }
   const r = inspected.record;
-  const relayState = detectRelayStateFromLog(paths);
+  const relayState = r.relayState ?? detectRelayStateFromLog(paths);
   const profileLabel = r.profile
     ? `${r.profile}${r.authorizedCapabilities?.length ? ` (${r.authorizedCapabilities.join(', ')})` : ''}`
     : (r.mode === 'lab' ? 'lab-networking' : 'standard');

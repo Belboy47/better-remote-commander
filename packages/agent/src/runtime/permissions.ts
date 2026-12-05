@@ -9,7 +9,7 @@
  */
 import { LAB_NETWORKING_COMMANDS } from './lab-mode.js';
 
-export type PermissionProfileId = 'standard' | 'lab-networking' | 'custom';
+export type PermissionProfileId = 'standard' | 'lab-networking' | 'custom' | 'unrestricted';
 
 export interface CapabilityGroup {
   readonly id: string;
@@ -97,7 +97,7 @@ export function normalizeCapabilities(ids: readonly string[] | undefined): strin
 }
 
 export function normalizeProfile(raw: unknown): PermissionProfileId {
-  if (raw === 'standard' || raw === 'lab-networking' || raw === 'custom') return raw;
+  if (raw === 'standard' || raw === 'lab-networking' || raw === 'custom' || raw === 'unrestricted') return raw;
   return 'standard';
 }
 
@@ -105,21 +105,33 @@ export interface EffectivePermissionPolicy {
   profile: PermissionProfileId;
   authorizedCapabilities: string[];
   unblockedCommands: string[];
+  unrestricted: boolean;
   filesystemScope: string[] | 'root';
 }
 
 /**
  * Resolve effective runtime command unblocking and filesystem scope from
- * saved preferences + any active runtime `--lab-mode` session overlay.
+ * saved preferences + any active runtime `--lab-mode` or `--unrestricted` overlay.
  */
 export function resolveEffectivePermissions(opts: {
   profile: PermissionProfileId;
   authorizedCapabilities: readonly string[];
   savedAllowedDirectories: readonly string[];
   labSessionActive: boolean;
+  unrestrictedSessionActive?: boolean;
 }): EffectivePermissionPolicy {
   const caps = new Set<string>(normalizeCapabilities(opts.authorizedCapabilities));
   let profile: PermissionProfileId = normalizeProfile(opts.profile);
+
+  if (opts.unrestrictedSessionActive || profile === 'unrestricted') {
+    return {
+      profile: 'unrestricted',
+      authorizedCapabilities: CAPABILITY_GROUPS.map((g) => g.id),
+      unblockedCommands: [],
+      unrestricted: true,
+      filesystemScope: 'root',
+    };
+  }
 
   if (opts.labSessionActive || profile === 'lab-networking') {
     caps.add('networking-firewall');
@@ -131,6 +143,7 @@ export function resolveEffectivePermissions(opts: {
       profile: 'standard',
       authorizedCapabilities: [],
       unblockedCommands: [],
+      unrestricted: false,
       filesystemScope: [...opts.savedAllowedDirectories],
     };
   }
@@ -147,6 +160,7 @@ export function resolveEffectivePermissions(opts: {
     profile,
     authorizedCapabilities: [...caps],
     unblockedCommands: [...unblocked],
+    unrestricted: false,
     filesystemScope: opts.labSessionActive ? 'root' : [...opts.savedAllowedDirectories],
   };
 }
@@ -157,7 +171,15 @@ export function resolveEffectivePermissions(opts: {
 export function applyPermissionOverlay<T extends Record<string, unknown>>(
   saved: T,
   policy: EffectivePermissionPolicy,
+  platform: NodeJS.Platform = process.platform,
 ): T {
+  if (policy.unrestricted) {
+    return {
+      ...saved,
+      allowedDirectories: platform === 'win32' ? [] : ['/'],
+      blockedCommands: [],
+    };
+  }
   const savedBlocked = Array.isArray(saved.blockedCommands) ? saved.blockedCommands : [];
   const unblockSet = new Set(policy.unblockedCommands.map((c) => c.toLowerCase()));
   const effectiveBlocked = unblockSet.size === 0
@@ -165,7 +187,7 @@ export function applyPermissionOverlay<T extends Record<string, unknown>>(
     : savedBlocked.filter((entry) => typeof entry !== 'string' || !unblockSet.has(entry.trim().toLowerCase()));
 
   const effectiveAllowedDirs = policy.filesystemScope === 'root'
-    ? ['/']
+    ? (platform === 'win32' ? [] : ['/'])
     : Array.isArray(saved.allowedDirectories) ? [...saved.allowedDirectories] : [];
 
   return {

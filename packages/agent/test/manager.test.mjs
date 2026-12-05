@@ -27,6 +27,7 @@ const {
   installLatestUpdate,
 } = await import(new URL(build + '/runtime/updater.js', import.meta.url));
 const {
+  ManagerAbortError,
   buildManagerLaunchArgs,
   renderFeaturesSummary,
   renderManagerDashboard,
@@ -169,7 +170,7 @@ test('permission profiles and scoped capability overlays preserve unrelated prot
     savedAllowedDirectories: saved.allowedDirectories,
     labSessionActive: true,
   });
-  const labEff = applyPermissionOverlay(saved, labPolicy);
+  const labEff = applyPermissionOverlay(saved, labPolicy, 'linux');
   assert.deepEqual(labEff.allowedDirectories, ['/']);
   assert.equal(labEff.blockedCommands.includes('iptables'), false);
   assert.equal(labEff.blockedCommands.includes('mkfs'), true);
@@ -445,9 +446,75 @@ test('interactive manager end-to-end navigation: configure, directories, permiss
     });
     assert.match(featuresView, /\[--detach\]/);
     assert.match(featuresView, /\[--lab-mode\]/);
+    assert.match(featuresView, /\[--unrestricted\]/);
     assert.match(featuresView, /\[--enable-pdf-browser\]/);
   } finally {
     await fs.rm(home, { recursive: true, force: true });
     await fs.rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test('blank Enter navigates back one submenu, Ctrl+C exits with 130 without persisting unfinalized edits, and unrestricted mode works locally', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'brc-mgr-ux-'));
+  try {
+    // Blank Enter ('') inside submenu goes back to main menu, then '0' exits cleanly.
+    const ioEnter = createScriptedIO(['3', '', '0']);
+    const codeEnter = await runManager({
+      version: '3.1.3',
+      cliPath: '/usr/bin/brc',
+      brcHome: home,
+      platform: 'linux',
+      uid: 0,
+      color: false,
+      io: ioEnter,
+      loadCreds: () => null,
+      getStatus: () => ({ running: false, staleCleaned: false, message: 'Status: stopped' }),
+    });
+    assert.equal(codeEnter, 0);
+
+    // Ctrl+C (ManagerAbortError) mid-prompt exits with 130 and does NOT write unfinalized relay URL.
+    let step = 0;
+    const ioAbort = {
+      lines: [],
+      async readKey() {
+        step++;
+        if (step === 1) return '2'; // Connection & Identity
+        if (step === 2) return '1'; // Configure relay
+        return '0';
+      },
+      async ask() {
+        throw new ManagerAbortError();
+      },
+      clear() {},
+      async pause() {},
+      write(l) { this.lines.push(l); },
+      close() {},
+    };
+    const codeAbort = await runManager({
+      version: '3.1.3',
+      cliPath: '/usr/bin/brc',
+      brcHome: home,
+      platform: 'linux',
+      color: false,
+      io: ioAbort,
+      loadCreds: () => null,
+      getStatus: () => ({ running: false, staleCleaned: false, message: 'Status: stopped' }),
+    });
+    assert.equal(codeAbort, 130);
+    assert.equal(loadLocalConfig(home, 'linux').preferences.relayUrl, undefined);
+
+    // Unrestricted profile clears blockedCommands and opens host scope locally.
+    const unrPolicy = resolveEffectivePermissions({
+      profile: 'unrestricted',
+      authorizedCapabilities: [],
+      savedAllowedDirectories: ['/srv/app'],
+      labSessionActive: false,
+      unrestrictedSessionActive: true,
+    });
+    const unrEff = applyPermissionOverlay({ allowedDirectories: ['/srv/app'], blockedCommands: ['mkfs', 'reboot', 'iptables'] }, unrPolicy, 'linux');
+    assert.deepEqual(unrEff.blockedCommands, []);
+    assert.deepEqual(unrEff.allowedDirectories, ['/']);
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
   }
 });

@@ -30,6 +30,8 @@ export interface WsClientOptions {
   onUnauthorized?: () => Promise<boolean>;
   /** Called after each successful connect (hello sent). */
   onConnected?: () => void;
+  /** Called when the WebSocket disconnects and enters reconnect backoff. */
+  onDisconnected?: () => void;
   /** Max tool calls executing at once (default 4, env BRC_MAX_CONCURRENCY, hard cap 16). */
   concurrency?: number;
   /** Max calls waiting for a slot before BUSY is returned (default 32). */
@@ -137,6 +139,7 @@ export class WsClient {
         return;
       }
       this.log('warn', `Disconnected (${code} ${reason?.toString() || ''}); retry in ${this.backoff} ms`);
+      try { this.opts.onDisconnected?.(); } catch { /* ignore */ }
       this.scheduleConnect(this.backoff);
       this.backoff = Math.min(this.backoff * 2, DEFAULTS.reconnectMaxMs);
     });
