@@ -2,6 +2,13 @@
 
 All notable changes to this independently maintained Better Remote Commander (BRC) project are documented in this file.
 
+## [3.1.1] - 2026-12-05
+
+### Changed
+- **Hierarchical single-key interactive manager (`packages/agent/src/manager.ts`)**:
+  - Reorganized the flat main menu into 6 logical parent categories (`[1] Agent Control`, `[2] Connection & Identity`, `[3] Features & Modes`, `[4] Permissions & Scopes`, `[5] Permitted Directories`, `[6] Updates & Maintenance`) plus `[7] Stop Agent & Exit` and `[0] Exit Manager`.
+  - Added single-keypress navigation (`0`–`9`, no Enter required in a TTY), screen clearing on every menu transition, pause-on-output before redraw, and ANSI colorized status/badge formatting.
+
 ## [3.1.0] - 2026-12-05
 
 Cross-platform Windows + Linux parity, unified **Features & Modes** manager section, and zero-bloat installation with on-demand PDF browser extension.

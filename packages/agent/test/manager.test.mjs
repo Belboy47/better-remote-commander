@@ -43,13 +43,27 @@ const { isMatchingBrcProcess } = await import(new URL(build + '/runtime/detach.j
 function createScriptedIO(answers) {
   const queue = [...answers];
   const lines = [];
+  let clears = 0;
+  let keyReads = 0;
   return {
     lines,
+    get clears() { return clears; },
+    get keyReads() { return keyReads; },
     async ask(prompt) {
       lines.push(prompt);
       if (queue.length === 0) return null;
       return queue.shift();
     },
+    async readKey(prompt) {
+      keyReads++;
+      lines.push(prompt);
+      if (queue.length === 0) return null;
+      return queue.shift();
+    },
+    clear() {
+      clears++;
+    },
+    async pause() {},
     write(line) {
       lines.push(line);
     },
@@ -61,7 +75,7 @@ test('unified brc executable replaces brc-agent and brc-lab-agent and omits defa
   const pkgPath = new URL('../package.json', import.meta.url);
   const pkg = JSON.parse(await fs.readFile(pkgPath, 'utf8'));
   assert.equal(pkg.name, '@belboy47/brc-agent');
-  assert.equal(pkg.version, '3.1.0');
+  assert.equal(pkg.version, '3.1.1');
   assert.deepEqual(pkg.bin, { brc: 'dist/cli.js' });
   assert.equal(pkg.bin['brc-agent'], undefined);
   assert.equal(pkg.bin['brc-lab-agent'], undefined);
@@ -71,7 +85,7 @@ test('unified brc executable replaces brc-agent and brc-lab-agent and omits defa
 test('CLI supports --version and --help directly without opening manager', () => {
   const cliPath = new URL('../dist/cli.js', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
   const ver = execFileSync(process.execPath, [cliPath, '--version'], { encoding: 'utf8' });
-  assert.match(ver, /^brc 3\.1\.0 \(core /);
+  assert.match(ver, /^brc 3\.1\.1 \(core /);
   const help = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
   assert.match(help, /--restart/);
   assert.match(help, /--version/);
@@ -345,35 +359,32 @@ test('interactive manager end-to-end navigation: configure, directories, permiss
     argvSummary: [],
   });
 
-  // Scripted menu flow:
-  // 5 (configure relay & name) -> URL -> Name
-  // 6 (directories) -> 1 (add) -> workDir -> 0 (back)
-  // 7 (Features & Modes) -> 2 (enable --lab-mode) -> y (confirm) -> 0 (back)
-  // 1 (start agent)
-  // 4 (detailed status)
-  // 9 (view logs)
-  // 10 (updates) -> y (install; stops running agent safely, does NOT auto-restart)
-  // 1 (start agent again)
-  // 12 (exit leaving running agent unaffected)
+  // Scripted hierarchical menu flow (single-key navigation + clear screen):
+  // 2 (Connection & Identity) -> 1 (Configure) -> URL -> Name -> 0 (Back)
+  // 5 (Permitted Directories) -> 1 (Add) -> workDir -> 0 (Back)
+  // 3 (Features & Modes) -> 2 (Enable --lab-mode) -> y -> 0 (Back)
+  // 1 (Agent Control) -> 1 (Start) -> 4 (Status) -> 5 (Logs) -> 0 (Back)
+  // 6 (Updates & Maintenance) -> 1 (Check & install) -> y -> 0 (Back)
+  // 1 (Agent Control) -> 1 (Start again) -> 0 (Back)
+  // 0 (Exit leaving running agent active)
   const io = createScriptedIO([
-    '5', 'https://relay.example.com', 'Lab-Node-1',
-    '6', '1', workDir, '0',
-    '7', '2', 'y', '0',
-    '1',
-    '4',
-    '9',
-    '10', 'y',
-    '1',
-    '12',
+    '2', '1', 'https://relay.example.com', 'Lab-Node-1', '0',
+    '5', '1', workDir, '0',
+    '3', '2', 'y', '0',
+    '1', '1', '4', '5', '0',
+    '6', '1', 'y', '0',
+    '1', '1', '0',
+    '0',
   ]);
 
   try {
     const exitCode = await runManager({
-      version: '3.0.0',
+      version: '3.1.1',
       cliPath: '/usr/bin/brc',
       brcHome: home,
       platform: 'linux',
       uid: 0,
+      color: false,
       io,
       loadCreds: () => null,
       clearCreds: () => false,
@@ -391,11 +402,11 @@ test('interactive manager end-to-end navigation: configure, directories, permiss
         running = true;
         return { ok: true, code: 0 };
       },
-      checkUpdates: async () => ({ ok: true, installedVersion: '3.0.0', latestVersion: '3.0.1', updateAvailable: true }),
+      checkUpdates: async () => ({ ok: true, installedVersion: '3.1.1', latestVersion: '3.1.2', updateAvailable: true }),
       installUpdate: async () => {
         assert.equal(running, false, 'Agent must be stopped before installing update');
         updateInstalled = true;
-        return { ok: true, installedVersion: '3.0.0', targetVersion: '3.0.1', recoveryCommand: 'npm install -g @belboy47/brc-agent' };
+        return { ok: true, installedVersion: '3.1.1', targetVersion: '3.1.2', recoveryCommand: 'npm install -g @belboy47/brc-agent' };
       },
     });
 
@@ -404,10 +415,12 @@ test('interactive manager end-to-end navigation: configure, directories, permiss
     assert.ok(launchedArgs.includes('--lab-mode'));
     assert.equal(stopCalls, 1);
     assert.equal(updateInstalled, true);
-    assert.equal(running, true, 'Option 12 must leave the running agent unaffected');
+    assert.equal(running, true, 'Option 0 must leave the running agent unaffected');
+    assert.ok(io.clears >= 10, 'Expected clear() to be called on menu transitions');
+    assert.ok(io.keyReads >= 10, 'Expected single-key readKey() to be used for menu selections');
 
     const output = io.lines.join('\n');
-    assert.match(output, /BRC v3\.0\.0/);
+    assert.match(output, /BRC v3\.1\.1/);
     assert.match(output, /Detached agent \(PID 7777\) remains running/);
 
     // Verify dashboard rendering cleanly displays version, state, relay, profile, mode.
