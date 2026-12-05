@@ -31,6 +31,7 @@ export interface ManagerPreferences {
   openBrowser: boolean;
   enablePlugins: boolean;
   detachByDefault: boolean;
+  pdfBrowserEnabled: boolean;
 }
 
 export interface LocalConfigState {
@@ -47,7 +48,8 @@ export function defaultManagerPreferences(platform: NodeJS.Platform = process.pl
     authorizedCapabilities: [],
     openBrowser: platform !== 'linux',
     enablePlugins: false,
-    detachByDefault: platform === 'linux',
+    detachByDefault: platform === 'linux' || platform === 'win32' || platform === 'darwin',
+    pdfBrowserEnabled: false,
   };
 }
 
@@ -100,6 +102,7 @@ export function sanitizeManagerPreferences(
     openBrowser: typeof obj.openBrowser === 'boolean' ? obj.openBrowser : defaults.openBrowser,
     enablePlugins: typeof obj.enablePlugins === 'boolean' ? obj.enablePlugins : defaults.enablePlugins,
     detachByDefault: typeof obj.detachByDefault === 'boolean' ? obj.detachByDefault : defaults.detachByDefault,
+    pdfBrowserEnabled: typeof obj.pdfBrowserEnabled === 'boolean' ? obj.pdfBrowserEnabled : defaults.pdfBrowserEnabled,
   };
 }
 

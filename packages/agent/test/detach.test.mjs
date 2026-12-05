@@ -23,11 +23,12 @@ const {
   readDetachedLogs,
 } = await import(new URL(build + '/runtime/detach.js', import.meta.url));
 
-test('validateDetachLaunch enforces Linux-only and rejects incompatible flags', () => {
+test('validateDetachLaunch supports Linux, Windows, macOS and rejects incompatible flags', () => {
   assert.doesNotThrow(() => validateDetachLaunch(['--detach'], 'linux'));
   assert.doesNotThrow(() => validateDetachLaunch(['--detach', '--lab-mode'], 'linux'));
-  assert.throws(() => validateDetachLaunch(['--detach'], 'win32'), /Linux/);
-  assert.throws(() => validateDetachLaunch(['--detach'], 'darwin'), /Linux/);
+  assert.doesNotThrow(() => validateDetachLaunch(['--detach'], 'win32'));
+  assert.doesNotThrow(() => validateDetachLaunch(['--detach'], 'darwin'));
+  assert.throws(() => validateDetachLaunch(['--detach'], 'aix'), /not supported/);
   for (const bad of ['--install-service', '--uninstall-service', '--logout', '--status', '--stop', '--logs', '--add-plugin']) {
     assert.throws(() => validateDetachLaunch(['--detach', bad], 'linux'), `Expected ${bad} to be rejected`);
   }

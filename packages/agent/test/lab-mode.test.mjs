@@ -15,12 +15,15 @@ test('standard launches are unchanged', () => {
   assert.doesNotThrow(() => validateLabLaunch([], 'win32', undefined, false));
 });
 
-test('lab mode requires Linux root and an interactive launch (except verified detached worker)', () => {
+test('lab mode requires Linux root or Windows Administrator and an interactive launch (except verified detached worker)', () => {
   assert.doesNotThrow(() => validateLabLaunch(['--lab-mode'], 'linux', 0, true));
   assert.doesNotThrow(() => validateLabLaunch(['--lab-mode', '--detach'], 'linux', 0, true));
   assert.doesNotThrow(() => validateLabLaunch(['--lab-mode', '--non-interactive'], 'linux', 0, false, { detachedWorker: true }));
+  assert.doesNotThrow(() => validateLabLaunch(['--lab-mode'], 'win32', undefined, true, { isAdmin: true }));
+  assert.doesNotThrow(() => validateLabLaunch(['--lab-mode', '--detach'], 'win32', undefined, true, { isAdmin: true }));
   assert.throws(() => validateLabLaunch(['--lab-mode'], 'linux', 1000, true), /root/);
-  assert.throws(() => validateLabLaunch(['--lab-mode'], 'win32', undefined, true), /Linux/);
+  assert.throws(() => validateLabLaunch(['--lab-mode'], 'win32', undefined, true, { isAdmin: false }), /Administrator/);
+  assert.throws(() => validateLabLaunch(['--lab-mode'], 'darwin', 0, true), /Linux.*Windows/);
   assert.throws(() => validateLabLaunch(['--lab-mode'], 'linux', 0, false), /interactive/);
   assert.throws(() => validateLabLaunch(['--lab-mode', '--non-interactive'], 'linux', 0, true), /interactive/);
 });
@@ -41,8 +44,10 @@ test('lab mode authorizes required Linux networking/firewall tools while preserv
     'firewall-cmd', 'ip', 'tc', 'wg', 'wg-quick', 'iperf3', 'tcpdump', 'ping', 'mtr', 'ss',
   ];
   for (const cmd of required) {
-    assert.equal(isLabNetworkingCommand(cmd), true, `Expected ${cmd} to be authorized in lab mode`);
+    assert.equal(isLabNetworkingCommand(cmd, 'linux'), true, `Expected ${cmd} to be authorized in Linux lab mode`);
   }
+  assert.equal(isLabNetworkingCommand('netsh', 'win32'), true);
+  assert.equal(isLabNetworkingCommand('ipconfig', 'win32'), true);
 
   const saved = {
     allowedDirectories: ['/tmp/lab'],
@@ -55,12 +60,12 @@ test('lab mode authorizes required Linux networking/firewall tools while preserv
   };
 
   // Standard mode keeps everything blocked.
-  const standard = labSessionConfig(saved, false);
+  const standard = labSessionConfig(saved, false, 'linux');
   assert.deepEqual(standard.allowedDirectories, ['/tmp/lab']);
   assert.deepEqual(standard.blockedCommands, saved.blockedCommands);
 
   // Lab mode unblocks only authorized networking commands and keeps unrelated protections intact.
-  const lab = labSessionConfig(saved, true);
+  const lab = labSessionConfig(saved, true, 'linux');
   assert.deepEqual(lab.allowedDirectories, ['/']);
   for (const netCmd of ['iptables', 'ip6tables', 'firewall', 'nft', 'ufw', 'firewall-cmd', 'ip', 'tc']) {
     assert.equal(lab.blockedCommands.includes(netCmd), false, `Expected ${netCmd} to be unblocked in lab mode`);
@@ -73,11 +78,11 @@ test('lab mode authorizes required Linux networking/firewall tools while preserv
   assert.deepEqual(saved.allowedDirectories, ['/tmp/lab']);
   assert.equal(saved.blockedCommands.includes('iptables'), true);
 
-  const summary = getLabPolicySummary(true);
-  assert.equal(summary.enabled, true);
-  assert.equal(summary.networkingAuthorized, true);
-  assert.ok(summary.authorizedNetworkingCommands.length >= LAB_NETWORKING_COMMANDS.length);
-  assert.equal(getLabPolicySummary(false).networkingAuthorized, false);
+    const summary = getLabPolicySummary(true, 'linux');
+    assert.equal(summary.enabled, true);
+    assert.equal(summary.networkingAuthorized, true);
+    assert.ok(summary.authorizedNetworkingCommands.length >= LAB_NETWORKING_COMMANDS.length);
+    assert.equal(getLabPolicySummary(false, 'linux').networkingAuthorized, false);
 });
 
 test('active mode is visible in both console views', () => {
@@ -125,7 +130,7 @@ test('live config manager and remote set_config_value block remote privilege ele
     assert.equal(dirEntry?.editable, false);
 
     if (process.platform !== 'linux' || process.getuid?.() !== 0) {
-      assert.throws(() => configManager.enableLabSession(), /Linux root/);
+      assert.throws(() => configManager.enableLabSession(), /root|Administrator/);
       return;
     }
 

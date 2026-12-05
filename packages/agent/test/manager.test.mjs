@@ -28,9 +28,16 @@ const {
 } = await import(new URL(build + '/runtime/updater.js', import.meta.url));
 const {
   buildManagerLaunchArgs,
+  renderFeaturesSummary,
   renderManagerDashboard,
   runManager,
 } = await import(new URL(build + '/manager.js', import.meta.url));
+const {
+  getPdfBrowserStatus,
+  enablePdfBrowser,
+  disablePdfBrowser,
+  loadMdToPdf,
+} = await import(new URL(build + '/runtime/pdf-browser.js', import.meta.url));
 const { isMatchingBrcProcess } = await import(new URL(build + '/runtime/detach.js', import.meta.url));
 
 function createScriptedIO(answers) {
@@ -50,24 +57,26 @@ function createScriptedIO(answers) {
   };
 }
 
-test('unified brc executable replaces brc-agent and brc-lab-agent in package.json', async () => {
+test('unified brc executable replaces brc-agent and brc-lab-agent and omits default md-to-pdf', async () => {
   const pkgPath = new URL('../package.json', import.meta.url);
   const pkg = JSON.parse(await fs.readFile(pkgPath, 'utf8'));
   assert.equal(pkg.name, '@belboy47/brc-agent');
-  assert.equal(pkg.version, '3.0.0');
+  assert.equal(pkg.version, '3.1.0');
   assert.deepEqual(pkg.bin, { brc: 'dist/cli.js' });
   assert.equal(pkg.bin['brc-agent'], undefined);
   assert.equal(pkg.bin['brc-lab-agent'], undefined);
+  assert.equal(pkg.dependencies['md-to-pdf'], undefined);
 });
 
 test('CLI supports --version and --help directly without opening manager', () => {
   const cliPath = new URL('../dist/cli.js', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
   const ver = execFileSync(process.execPath, [cliPath, '--version'], { encoding: 'utf8' });
-  assert.match(ver, /^brc 3\.0\.0 \(core /);
+  assert.match(ver, /^brc 3\.1\.0 \(core /);
   const help = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
   assert.match(help, /--restart/);
   assert.match(help, /--version/);
   assert.match(help, /--detach/);
+  assert.match(help, /--enable-pdf-browser/);
   assert.match(help, /`brc` replaces the previous `brc-agent` and `brc-lab-agent`/);
 });
 
@@ -202,12 +211,49 @@ test('buildManagerLaunchArgs defaults to --detach on Linux and foreground on Win
       openBrowser: true,
       enablePlugins: false,
       detachByDefault: true,
+      pdfBrowserEnabled: false,
     },
     null,
     'win32',
   );
-  assert.equal(winArgs.includes('--detach'), false);
+  assert.equal(winArgs.includes('--detach'), true);
   assert.equal(winArgs.includes('--lab-mode'), false);
+});
+
+test('optional PDF browser extension is disabled by default and installs on demand', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'brc-pdf-ext-'));
+  try {
+    const initial = getPdfBrowserStatus(home);
+    assert.equal(initial.enabled, false);
+    assert.equal(initial.installed, false);
+    await assert.rejects(() => loadMdToPdf(home), /--enable-pdf-browser/);
+
+    let ranInstall = false;
+    const enabled = await enablePdfBrowser(home, {
+      platform: 'linux',
+      runCommand: async (_cmd, _args, cwd) => {
+        ranInstall = true;
+        const modDir = path.join(cwd, 'node_modules', 'md-to-pdf', 'dist');
+        await fs.mkdir(modDir, { recursive: true });
+        await fs.writeFile(path.join(cwd, 'node_modules', 'md-to-pdf', 'package.json'), JSON.stringify({ name: 'md-to-pdf', main: 'dist/index.js' }));
+        await fs.writeFile(path.join(modDir, 'index.js'), 'exports.mdToPdf = async () => ({ content: Buffer.from("%PDF") });');
+        return { stdout: 'installed', stderr: '' };
+      },
+    });
+    assert.equal(enabled.ok, true);
+    assert.equal(ranInstall, true);
+    assert.equal(enabled.status.enabled, true);
+    assert.equal(enabled.status.installed, true);
+
+    const fn = await loadMdToPdf(home);
+    assert.equal(typeof fn, 'function');
+
+    const disabled = disablePdfBrowser(home, { removeFiles: true });
+    assert.equal(disabled.status.enabled, false);
+    assert.equal(disabled.status.installed, false);
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
 });
 
 test('updater checks SemVer, handles updates safely, and returns recovery command on failure', async () => {
@@ -239,7 +285,7 @@ test('updater checks SemVer, handles updates safely, and returns recovery comman
     runCommand: async () => { throw new Error('EACCES permission denied'); },
   });
   assert.equal(failInstall.ok, false);
-  assert.match(failInstall.recoveryCommand, /PUPPETEER_SKIP_DOWNLOAD=true npm install -g @belboy47\/brc-agent/);
+  assert.match(failInstall.recoveryCommand, /npm install -g @belboy47\/brc-agent/);
 });
 
 test('backward migration: v3.0.0 process verifier recognizes legacy v2.0.18 brc-lab-agent / brc-agent records', () => {
@@ -302,7 +348,7 @@ test('interactive manager end-to-end navigation: configure, directories, permiss
   // Scripted menu flow:
   // 5 (configure relay & name) -> URL -> Name
   // 6 (directories) -> 1 (add) -> workDir -> 0 (back)
-  // 7 (permissions) -> 2 (lab-networking) -> y (confirm) -> 0 (back)
+  // 7 (Features & Modes) -> 2 (enable --lab-mode) -> y (confirm) -> 0 (back)
   // 1 (start agent)
   // 4 (detailed status)
   // 9 (view logs)
@@ -377,6 +423,16 @@ test('interactive manager end-to-end navigation: configure, directories, permiss
     assert.match(dash, /RUNNING \(PID 7777/);
     assert.match(dash, /connected/);
     assert.match(dash, /lab-networking/);
+
+    const featuresView = renderFeaturesSummary({
+      config: loadLocalConfig(home, 'linux'),
+      running: true,
+      record: mockRecord(),
+      pdfStatus: { enabled: false, installed: false, extensionDir: '/tmp/pdf' },
+    });
+    assert.match(featuresView, /\[--detach\]/);
+    assert.match(featuresView, /\[--lab-mode\]/);
+    assert.match(featuresView, /\[--enable-pdf-browser\]/);
   } finally {
     await fs.rm(home, { recursive: true, force: true });
     await fs.rm(workDir, { recursive: true, force: true });

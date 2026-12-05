@@ -1,8 +1,9 @@
 /**
  * Interactive terminal manager for Better Remote Commander (`brc`).
  *
- * Uses the same underlying configuration, permission, directory, detached-process,
- * and update modules as the manual CLI—no duplicate business logic and no extra dependencies.
+ * Cross-platform (Linux, Windows, macOS) unified manager backed by the same
+ * configuration, permission, directory, detached-process, extension, and
+ * update modules as the manual CLI.
  */
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -30,10 +31,17 @@ import {
   getCapabilityGroup,
   resolveEffectivePermissions,
 } from './runtime/permissions.js';
+import { isWindowsAdmin } from './runtime/lab-mode.js';
 import {
   describeEffectiveFilesystemScope,
   validateDirectoryPath,
 } from './runtime/directories.js';
+import {
+  disablePdfBrowser,
+  enablePdfBrowser,
+  getPdfBrowserStatus,
+  type PdfBrowserStatus,
+} from './runtime/pdf-browser.js';
 import {
   checkForUpdates,
   installLatestUpdate,
@@ -53,6 +61,7 @@ export interface ManagerDeps {
   brcHome?: string;
   platform?: NodeJS.Platform;
   uid?: number;
+  isAdmin?: boolean;
   io?: ManagerIO;
   loadCreds?: () => DeviceCredentials | null;
   clearCreds?: () => boolean;
@@ -62,6 +71,9 @@ export interface ManagerDeps {
   launchAgent?: (args: string[]) => Promise<{ ok: boolean; code: number; message?: string }>;
   checkUpdates?: (version: string) => Promise<UpdateCheckResult>;
   installUpdate?: (installed: string, target?: string) => Promise<UpdateInstallResult>;
+  getPdfStatus?: () => PdfBrowserStatus;
+  enablePdf?: () => Promise<{ ok: boolean; status: PdfBrowserStatus; message: string }>;
+  disablePdf?: (removeFiles?: boolean) => { ok: boolean; status: PdfBrowserStatus; message: string };
 }
 
 /** Build the CLI arguments that `Start Agent` passes to `cli.js` from saved preferences. */
@@ -79,8 +91,50 @@ export function buildManagerLaunchArgs(
   if (prefs.permissionProfile === 'lab-networking') args.push('--lab-mode');
   if (!prefs.openBrowser) args.push('--no-browser');
   if (!prefs.enablePlugins) args.push('--no-plugins');
-  if (platform === 'linux' && prefs.detachByDefault) args.push('--detach');
+  if ((platform === 'linux' || platform === 'win32' || platform === 'darwin') && prefs.detachByDefault) {
+    args.push('--detach');
+  }
   return args;
+}
+
+export function renderFeaturesSummary(opts: {
+  config: LocalConfigState;
+  running: boolean;
+  record?: DetachedAgentRecord;
+  pdfStatus: PdfBrowserStatus;
+}): string {
+  const { config, running, record, pdfStatus } = opts;
+  const p = config.preferences;
+  const savedLab = p.permissionProfile === 'lab-networking';
+  const liveLab = running ? record?.mode === 'lab' : undefined;
+
+  const fmt = (savedOn: boolean, liveOn?: boolean): string => {
+    const s = savedOn ? 'ENABLED ' : 'DISABLED';
+    if (!running || liveOn === undefined) return s;
+    return savedOn === liveOn ? `${s} (live: ${liveOn ? 'ON' : 'OFF'})` : `${s} (live: ${liveOn ? 'ON' : 'OFF'} — restart required)`;
+  };
+
+  const pdfLabel = pdfStatus.enabled
+    ? (pdfStatus.installed ? 'ENABLED (installed)' : 'ENABLED (not installed)')
+    : (pdfStatus.installed ? 'DISABLED (cached on disk)' : 'DISABLED (not installed)');
+
+  const caps = p.authorizedCapabilities.length ? p.authorizedCapabilities.join(', ') : 'none';
+  const dirs = config.allowedDirectories.length ? `${config.allowedDirectories.length} configured` : 'default (OS permissions)';
+
+  return [
+    '',
+    '--- Features & Modes (CLI Flags, Permissions & Extensions) ---',
+    `  1) Detached execution   [--detach]             : ${fmt(p.detachByDefault, running ? true : undefined)}`,
+    `  2) Laboratory mode      [--lab-mode]           : ${fmt(savedLab, liveLab)}`,
+    `  3) Open browser pairing [--no-browser off/on]  : ${p.openBrowser ? 'ENABLED ' : 'DISABLED (--no-browser)'}`,
+    `  4) Default plugins      [--no-plugins off/on]  : ${p.enablePlugins ? 'ENABLED ' : 'DISABLED (--no-plugins)'}`,
+    `  5) PDF browser ext      [--enable-pdf-browser] : ${pdfLabel}`,
+    `  6) Scoped capabilities  (profile: ${p.permissionProfile}) : ${caps}`,
+    `  7) Permitted dirs       [--allow-dir]          : ${dirs}`,
+    `  8) Restore all feature & permission defaults`,
+    `  0) Back to main menu`,
+    '',
+  ].join('\n');
 }
 
 export function renderManagerDashboard(opts: {
@@ -103,22 +157,23 @@ export function renderManagerDashboard(opts: {
   const activeProfile = running
     ? (record?.profile ?? (record?.mode === 'lab' ? 'lab-networking' : 'standard'))
     : savedProfile;
+  const detachSupported = platform === 'linux' || platform === 'win32' || platform === 'darwin';
   const execMode = running
     ? 'detached'
-    : (platform === 'linux' && prefs.detachByDefault ? 'detached (default)' : 'foreground');
+    : (detachSupported && prefs.detachByDefault ? 'detached (default)' : 'foreground');
   const stateLine = running && record
     ? `RUNNING (PID ${record.pid}, uptime ${formatUptime(record.startedAt)})`
     : 'STOPPED';
   const relayConn = running ? relayState : 'n/a (stopped)';
 
-  const width = 76;
+  const width = 78;
   const rule = '-'.repeat(width - 2);
   const row = (text: string) => '| ' + text.slice(0, width - 4).padEnd(width - 4, ' ') + ' |';
 
   const lines = [
     '',
     '+' + rule + '+',
-    row(` BRC v${version}  |  Better Remote Commander Interactive Manager`),
+    row(` BRC v${version} (${platform})  |  Better Remote Commander Interactive Manager`),
     '+' + rule + '+',
     row(` Agent State     : ${stateLine}`),
     row(` Relay Status    : ${relayConn}`),
@@ -131,8 +186,8 @@ export function renderManagerDashboard(opts: {
     row(` Execution Mode  : ${execMode}`),
     '+' + rule + '+',
     '',
-    '  1) Start agent                       7) Manage permissions',
-    '  2) Stop agent                        8) Configure execution preferences',
+    '  1) Start agent                       7) Features & Modes (flags & toggles)',
+    '  2) Stop agent                        8) Manage permissions & capabilities',
     '  3) Restart agent                     9) View agent logs',
     '  4) Display detailed agent status    10) Check for and install BRC updates',
     '  5) Configure relay & device name    11) Stop agent and exit manager',
@@ -156,6 +211,9 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
   const readLogs = deps.readLogs ?? ((n: number) => readDetachedLogs(n, paths));
   const doCheckUpdates = deps.checkUpdates ?? ((v: string) => checkForUpdates(v, { platform }));
   const doInstallUpdate = deps.installUpdate ?? ((v: string, t?: string) => installLatestUpdate(v, t, { platform }));
+  const getPdf = deps.getPdfStatus ?? (() => getPdfBrowserStatus(deps.brcHome));
+  const doEnablePdf = deps.enablePdf ?? (() => enablePdfBrowser(deps.brcHome, { platform }));
+  const doDisablePdf = deps.disablePdf ?? ((rm?: boolean) => disablePdfBrowser(deps.brcHome, { removeFiles: rm, platform }));
 
   const launchAgent = deps.launchAgent ?? (async (args: string[]) => {
     const res = spawnSync(process.execPath, [deps.cliPath, ...args], {
@@ -195,14 +253,18 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
       io.write('No relay address configured yet. Use option 5 to configure a relay address first.');
       return false;
     }
-    if (cfg.preferences.permissionProfile === 'lab-networking' && (platform !== 'linux' || uid !== 0)) {
-      io.write('Error: lab-networking profile requires Linux root (run `sudo brc`). Switch to standard profile or launch as root.');
-      return false;
+    if (cfg.preferences.permissionProfile === 'lab-networking') {
+      if (platform === 'linux' && uid !== 0) {
+        io.write('Error: lab-networking profile on Linux requires root (run `sudo brc`).');
+        return false;
+      }
+      if (platform === 'win32' && !(deps.isAdmin ?? isWindowsAdmin())) {
+        io.write('Error: lab-networking profile on Windows requires an elevated Administrator terminal.');
+        return false;
+      }
     }
     const args = buildManagerLaunchArgs(cfg.preferences, creds, platform);
-    if (platform !== 'linux' && cfg.preferences.detachByDefault) {
-      io.write('Note: --detach is Linux-only; starting in foreground mode on this platform (press Ctrl+C to return to manager).');
-    } else if (platform === 'linux' && cfg.preferences.detachByDefault) {
+    if (args.includes('--detach')) {
       io.write('Starting agent (will complete any required enrollment, then detach)...');
     } else {
       io.write('Starting agent in foreground mode (press Ctrl+C to stop and return to manager)...');
@@ -308,7 +370,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
       io.write('\n  1) Add directory');
       io.write('  2) Remove directory');
       io.write('  3) Restore default directory settings');
-      io.write('  0) Back to main menu');
+      io.write('  0) Back');
 
       const choice = await io.ask('Directories> ');
       if (choice === null || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
@@ -330,7 +392,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
           allowedDirectories.push(target);
         }, deps.brcHome, platform);
         io.write(`Added permitted directory: ${target}`);
-        await offerControlledRestart('Directory policy updated (restarting ensures any running agent applies the updated scope).');
+        await offerControlledRestart('Directory policy updated.');
       } else if (c === '2') {
         if (cfg.allowedDirectories.length === 0) {
           io.write('No saved directories to remove.');
@@ -380,7 +442,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
         labSessionActive: prefs.permissionProfile === 'lab-networking',
       });
 
-      io.write('\n--- Local Permission Management ---');
+      io.write('\n--- Local Permission & Capability Management ---');
       io.write(`Saved profile:   ${prefs.permissionProfile}`);
       io.write(`Authorized caps: ${effective.authorizedCapabilities.length ? effective.authorizedCapabilities.join(', ') : '(none — default blocklist active)'}`);
       if (st.running && st.record) {
@@ -388,12 +450,12 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
       }
       io.write('Note: Remote MCP callers cannot modify profiles, capabilities, or blockedCommands.');
       io.write('\n  1) Select standard profile (default protections)');
-      io.write('  2) Select laboratory networking profile (Linux root; temporary / scope + firewall/net tools)');
+      io.write('  2) Select laboratory networking profile (Linux root / Windows Admin)');
       io.write('  3) Authorize a scoped capability group');
       io.write('  4) Revoke an authorized capability group');
       io.write('  5) Inspect all capability groups (permitted vs restricted)');
       io.write('  6) Restore default permission settings');
-      io.write('  0) Back to main menu');
+      io.write('  0) Back');
 
       const choice = await io.ask('Permissions> ');
       if (choice === null || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
@@ -407,10 +469,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
         io.write('Selected standard permission profile.');
         await offerControlledRestart('Permission profile changed to standard.');
       } else if (c === '2') {
-        if (platform !== 'linux') {
-          io.write('Warning: lab-networking profile is only supported when running as root on Linux.');
-        }
-        if (await confirm('Authorize laboratory networking profile (temporary / scope + firewall/networking commands)? [y/N]: ')) {
+        if (await confirm('Authorize laboratory networking profile (temporary host scope + firewall/networking tools)? [y/N]: ')) {
           updateLocalConfig(({ preferences }) => {
             preferences.permissionProfile = 'lab-networking';
             if (!preferences.authorizedCapabilities.includes('networking-firewall')) {
@@ -418,7 +477,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
             }
           }, deps.brcHome, platform);
           io.write('Selected laboratory networking profile.');
-          await offerControlledRestart('Permission profile changed to lab-networking (fresh local authorization applies on restart).');
+          await offerControlledRestart('Permission profile changed to lab-networking.');
         }
       } else if (c === '3') {
         io.write('\nAvailable scoped capability groups:');
@@ -499,36 +558,93 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
     }
   };
 
-  const handleExecutionPrefs = async (): Promise<void> => {
+  const handleFeaturesMenu = async (): Promise<void> => {
     for (;;) {
       const cfg = loadLocalConfig(deps.brcHome, platform);
-      const p = cfg.preferences;
-      io.write('\n--- Execution Preferences ---');
-      io.write(`  1) Detached execution default : ${p.detachByDefault ? 'ON' : 'OFF'}${platform !== 'linux' ? ' (Linux only; foreground used on this OS)' : ''}`);
-      io.write(`  2) Open browser for pairing   : ${p.openBrowser ? 'ON' : 'OFF (--no-browser)'}`);
-      io.write(`  3) Enable default plugins     : ${p.enablePlugins ? 'ON' : 'OFF (--no-plugins)'}`);
-      io.write('  0) Back to main menu');
+      const st = getStatus();
+      const pdf = getPdf();
+      io.write(renderFeaturesSummary({
+        config: cfg,
+        running: st.running,
+        record: st.record,
+        pdfStatus: pdf,
+      }));
 
-      const choice = await io.ask('Execution> ');
+      const choice = await io.ask('Features [1-8, 0=back]> ');
       if (choice === null || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
       const c = choice.trim();
+
       if (c === '1') {
+        const next = !cfg.preferences.detachByDefault;
         updateLocalConfig(({ preferences }) => {
-          preferences.detachByDefault = !preferences.detachByDefault;
+          preferences.detachByDefault = next;
         }, deps.brcHome, platform);
-        io.write(`Detached execution default set to ${!p.detachByDefault ? 'ON' : 'OFF'}.`);
+        io.write(`Detached execution (--detach) set to ${next ? 'ENABLED' : 'DISABLED'}.`);
       } else if (c === '2') {
-        updateLocalConfig(({ preferences }) => {
-          preferences.openBrowser = !preferences.openBrowser;
-        }, deps.brcHome, platform);
-        io.write(`Open browser for pairing set to ${!p.openBrowser ? 'ON' : 'OFF'}.`);
+        const currentlyLab = cfg.preferences.permissionProfile === 'lab-networking';
+        if (currentlyLab) {
+          updateLocalConfig(({ preferences }) => {
+            preferences.permissionProfile = 'standard';
+            preferences.authorizedCapabilities = preferences.authorizedCapabilities.filter((x) => x !== 'networking-firewall');
+          }, deps.brcHome, platform);
+          io.write('Laboratory mode (--lab-mode) DISABLED (switched to standard profile).');
+          await offerControlledRestart('Laboratory mode disabled.');
+        } else {
+          if (await confirm('Enable laboratory mode (--lab-mode: temporary host scope + firewall/networking tools; requires Linux root or Windows Admin)? [y/N]: ')) {
+            updateLocalConfig(({ preferences }) => {
+              preferences.permissionProfile = 'lab-networking';
+              if (!preferences.authorizedCapabilities.includes('networking-firewall')) {
+                preferences.authorizedCapabilities.push('networking-firewall');
+              }
+            }, deps.brcHome, platform);
+            io.write('Laboratory mode (--lab-mode) ENABLED.');
+            await offerControlledRestart('Laboratory mode enabled.');
+          }
+        }
       } else if (c === '3') {
+        const next = !cfg.preferences.openBrowser;
         updateLocalConfig(({ preferences }) => {
-          preferences.enablePlugins = !preferences.enablePlugins;
+          preferences.openBrowser = next;
         }, deps.brcHome, platform);
-        io.write(`Default plugins set to ${!p.enablePlugins ? 'ON' : 'OFF'}.`);
+        io.write(`Open browser on pairing set to ${next ? 'ENABLED' : 'DISABLED (--no-browser)'}.`);
+      } else if (c === '4') {
+        const next = !cfg.preferences.enablePlugins;
+        updateLocalConfig(({ preferences }) => {
+          preferences.enablePlugins = next;
+        }, deps.brcHome, platform);
+        io.write(`Default plugins set to ${next ? 'ENABLED' : 'DISABLED (--no-plugins)'}.`);
+        await offerControlledRestart('Plugin preference updated.');
+      } else if (c === '5') {
+        if (pdf.enabled) {
+          const remove = await confirm('Disable PDF browser extension. Also remove cached files from disk? [y/N]: ');
+          const res = doDisablePdf(remove);
+          io.write(res.message);
+        } else {
+          if (await confirm('Install and enable the optional PDF browser extension (md-to-pdf / Chromium)? [y/N]: ')) {
+            io.write('Installing PDF browser extension...');
+            const res = await doEnablePdf();
+            io.write(res.message);
+          }
+        }
+      } else if (c === '6') {
+        await handlePermissionsMenu();
+      } else if (c === '7') {
+        await handleDirectoriesMenu();
+      } else if (c === '8') {
+        if (await confirm('Restore all feature & permission defaults (standard profile, detached ON, plugins OFF, PDF browser OFF)? [y/N]: ')) {
+          updateLocalConfig(({ preferences }) => {
+            preferences.permissionProfile = 'standard';
+            preferences.authorizedCapabilities = [];
+            preferences.detachByDefault = platform === 'linux' || platform === 'win32' || platform === 'darwin';
+            preferences.openBrowser = platform !== 'linux';
+            preferences.enablePlugins = false;
+            preferences.pdfBrowserEnabled = false;
+          }, deps.brcHome, platform);
+          io.write('Restored all feature and permission defaults.');
+          await offerControlledRestart('Feature defaults restored.');
+        }
       } else {
-        io.write('Choose 1, 2, 3, or 0.');
+        io.write('Choose 1-8 or 0.');
       }
     }
   };
@@ -538,7 +654,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
     const check = await doCheckUpdates(deps.version);
     if (!check.ok) {
       io.write(`Update check failed: ${check.error}`);
-      io.write('Manual update command: PUPPETEER_SKIP_DOWNLOAD=true npm update -g @belboy47/brc-agent');
+      io.write('Manual update command: npm update -g @belboy47/brc-agent');
       return;
     }
     io.write(`Installed version: ${check.installedVersion}`);
@@ -567,7 +683,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
       }
     }
 
-    io.write(`Installing @belboy47/brc-agent@${check.latestVersion} (PUPPETEER_SKIP_DOWNLOAD=true)...`);
+    io.write(`Installing @belboy47/brc-agent@${check.latestVersion}...`);
     const res = await doInstallUpdate(check.installedVersion, check.latestVersion);
     if (!res.ok) {
       io.write(`Update failed: ${res.error}`);
@@ -616,9 +732,9 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
       } else if (choice === '6') {
         await handleDirectoriesMenu();
       } else if (choice === '7') {
-        await handlePermissionsMenu();
+        await handleFeaturesMenu();
       } else if (choice === '8') {
-        await handleExecutionPrefs();
+        await handlePermissionsMenu();
       } else if (choice === '9') {
         const logs = readLogs(50);
         io.write(`\n--- Agent Logs (${logs.logFile}) ---\n${logs.text}`);

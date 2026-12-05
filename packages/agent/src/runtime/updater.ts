@@ -115,10 +115,7 @@ export async function installLatestUpdate(
   const run = deps.runCommand ?? defaultRun;
   const plat = deps.platform ?? process.platform;
   const bin = npmBin(plat);
-  const recoveryCommand =
-    plat === 'win32'
-      ? `$env:PUPPETEER_SKIP_DOWNLOAD="true"; npm install -g ${CANONICAL_PACKAGE_NAME}`
-      : `PUPPETEER_SKIP_DOWNLOAD=true npm install -g ${CANONICAL_PACKAGE_NAME}`;
+  const recoveryCommand = `npm install -g ${CANONICAL_PACKAGE_NAME}`;
 
   try {
     const env: NodeJS.ProcessEnv = {

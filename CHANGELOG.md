@@ -2,6 +2,26 @@
 
 All notable changes to this independently maintained Better Remote Commander (BRC) project are documented in this file.
 
+## [3.1.0] - 2026-12-05
+
+Cross-platform Windows + Linux parity, unified **Features & Modes** manager section, and zero-bloat installation with on-demand PDF browser extension.
+
+### Added
+- **Unified Windows + Linux detached execution (`packages/agent/src/runtime/detach.ts`)**:
+  - Enabled `--detach`, `--status`, `--stop`, `--restart`, and `--logs` on **Windows** (with `windowsHide: true` and `Win32_Process` `CreationDate` + `CommandLine` recycled-PID verification) alongside Linux and macOS.
+  - Interactive manager now defaults to detached execution on both Linux and Windows (without creating boot services).
+- **Cross-platform `--lab-mode` (`packages/agent/src/runtime/lab-mode.ts`)**:
+  - Extended `--lab-mode` to support **Windows Administrator** sessions (unblocking `netsh`, `firewall`, `ipconfig`, `route`, `arp`, `ping`, `tracert`, `pathping`, `nslookup`, `netstat`, `wg`, `wg-quick`, `iperf3`, `curl` while keeping `diskpart`, `format`, `bcdedit`, `reg`, `sc`, `net`, `runas`, `cipher`, `takeown`, `sfc`, `shutdown` blocked) alongside Linux `root` sessions.
+- **Unified Features & Modes manager section (`packages/agent/src/manager.ts`)**:
+  - Added option `7) Features & Modes (flags & toggles)` displaying every CLI-equivalent feature (`--detach`, `--lab-mode`, `--no-browser`, `--no-plugins`, `--enable-pdf-browser`, scoped capabilities, `--allow-dir`) with Saved vs. Live status and in-place toggles with confirmation for elevated modes and controlled restart prompts.
+- **On-demand PDF browser extension (`packages/agent/src/runtime/pdf-browser.ts`)**:
+  - Removed `md-to-pdf` / Puppeteer from default `dependencies` so `npm install -g @belboy47/brc-agent` installs cleanly without downloading Chromium or requiring `PUPPETEER_SKIP_DOWNLOAD=true`.
+  - Added CLI flags `--enable-pdf-browser`, `--disable-pdf-browser`, and `--pdf-browser-status`, plus a toggle inside the manager's **Features & Modes** screen.
+
+### Verified
+- Live Windows detached lifecycle test on `Windows-PC` (`--detach` → `--status` → `--logs` → `--stop` → `--status`).
+- `23/23` automated unit tests across `lab-mode.test.mjs`, `detach.test.mjs`, and `manager.test.mjs` (plus `59/59` existing core/CLI tests).
+
 ## [3.0.0] - 2026-12-05
 
 Unified CLI (`brc`) and interactive terminal management release for `@belboy47/brc-agent`.

@@ -1,6 +1,6 @@
 {
     "name":  "@belboy47/brc-agent",
-    "version":  "3.0.0",
+    "version":  "3.1.0",
     "description":  "Better Remote Commander (BRC) unified CLI and interactive manager for AI-assisted engineering, remote operations, and authorized network administration.",
     "license":  "MIT",
     "type":  "module",
@@ -41,7 +41,6 @@
                          "highlight.js":  "^11.11.1",
                          "isbinaryfile":  "^5.0.4",
                          "markdown-it":  "^14.1.0",
-                         "md-to-pdf":  "^5.2.5",
                          "open":  "^10.2.0",
                          "pdf-lib":  "^1.17.1",
                          "pizzip":  "^3.2.0",

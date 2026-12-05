@@ -10,6 +10,8 @@
  *   shutdown/reboot, privilege escalation binaries, etc.) remain enforced.
  */
 
+import { execFileSync } from 'node:child_process';
+
 export const LAB_NETWORKING_COMMANDS: readonly string[] = Object.freeze([
   // Firewall and packet filtering
   'iptables',
@@ -80,15 +82,47 @@ export const LAB_NETWORKING_COMMANDS: readonly string[] = Object.freeze([
   'whois',
 ]);
 
-const LAB_NETWORKING_SET = new Set(LAB_NETWORKING_COMMANDS.map((c) => c.toLowerCase()));
+export const WINDOWS_LAB_NETWORKING_COMMANDS: readonly string[] = Object.freeze([
+  'netsh',
+  'firewall',
+  'ipconfig',
+  'route',
+  'arp',
+  'ping',
+  'tracert',
+  'pathping',
+  'nslookup',
+  'netstat',
+  'wg',
+  'wg-quick',
+  'iperf3',
+  'curl',
+]);
 
-export function isLabNetworkingCommand(command: string): boolean {
-  return LAB_NETWORKING_SET.has(command.trim().toLowerCase());
+const LAB_NETWORKING_SET = new Set(LAB_NETWORKING_COMMANDS.map((c) => c.toLowerCase()));
+const WINDOWS_LAB_NETWORKING_SET = new Set(WINDOWS_LAB_NETWORKING_COMMANDS.map((c) => c.toLowerCase()));
+
+export function isWindowsAdmin(): boolean {
+  if (process.platform !== 'win32') return false;
+  try {
+    execFileSync('fltmc', [], { stdio: 'ignore', windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isLabNetworkingCommand(command: string, platform: NodeJS.Platform = process.platform): boolean {
+  const lower = command.trim().toLowerCase();
+  if (platform === 'win32') return WINDOWS_LAB_NETWORKING_SET.has(lower);
+  return LAB_NETWORKING_SET.has(lower);
 }
 
 export interface LabLaunchOptions {
   /** True only after local handoff verification inside a `--detach` worker process. */
   detachedWorker?: boolean;
+  /** Override Windows Administrator check for unit testing. */
+  isAdmin?: boolean;
 }
 
 export function validateLabLaunch(
@@ -99,8 +133,17 @@ export function validateLabLaunch(
   options: LabLaunchOptions = {},
 ): void {
   if (!args.includes('--lab-mode')) return;
-  if (platform !== 'linux' || uid !== 0) {
-    throw new Error('--lab-mode requires a dedicated Linux host and a controller launched as root.');
+  if (platform === 'linux') {
+    if (uid !== 0) {
+      throw new Error('--lab-mode on Linux requires root privileges (launch with sudo).');
+    }
+  } else if (platform === 'win32') {
+    const admin = options.isAdmin ?? isWindowsAdmin();
+    if (!admin) {
+      throw new Error('--lab-mode on Windows requires an elevated Administrator terminal.');
+    }
+  } else {
+    throw new Error('--lab-mode is supported on Linux (root) and Windows (Administrator).');
   }
   if (!options.detachedWorker) {
     if (!interactive || args.includes('--non-interactive') || args.includes('--auto-connect')) {
@@ -134,15 +177,20 @@ export function validateLabLaunch(
  * - Removes only explicitly scoped Linux networking/firewall commands from the
  *   effective session `blockedCommands` list while preserving all other blocked commands.
  */
-export function labSessionConfig<T extends Record<string, unknown>>(saved: T, active: boolean): T {
+export function labSessionConfig<T extends Record<string, unknown>>(
+  saved: T,
+  active: boolean,
+  platform: NodeJS.Platform = process.platform,
+): T {
   if (!active) return { ...saved };
+  const allowSet = platform === 'win32' ? WINDOWS_LAB_NETWORKING_SET : LAB_NETWORKING_SET;
   const savedBlocked = Array.isArray(saved.blockedCommands) ? saved.blockedCommands : [];
   const effectiveBlocked = savedBlocked.filter(
-    (entry) => typeof entry !== 'string' || !LAB_NETWORKING_SET.has(entry.trim().toLowerCase()),
+    (entry) => typeof entry !== 'string' || !allowSet.has(entry.trim().toLowerCase()),
   );
   return {
     ...saved,
-    allowedDirectories: ['/'],
+    allowedDirectories: platform === 'win32' ? [] : ['/'],
     blockedCommands: effectiveBlocked,
   };
 }
@@ -154,11 +202,12 @@ export interface LabPolicySummary {
   authorizedNetworkingCommands: readonly string[];
 }
 
-export function getLabPolicySummary(active: boolean): LabPolicySummary {
+export function getLabPolicySummary(active: boolean, platform: NodeJS.Platform = process.platform): LabPolicySummary {
+  const cmds = platform === 'win32' ? WINDOWS_LAB_NETWORKING_COMMANDS : LAB_NETWORKING_COMMANDS;
   return {
     enabled: active,
-    filesystemScope: active ? '/' : null,
+    filesystemScope: active ? (platform === 'win32' ? 'host (OS ACLs)' : '/') : null,
     networkingAuthorized: active,
-    authorizedNetworkingCommands: active ? LAB_NETWORKING_COMMANDS : [],
+    authorizedNetworkingCommands: active ? cmds : [],
   };
 }

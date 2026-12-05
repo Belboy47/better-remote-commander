@@ -14,7 +14,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 
 export const DETACH_WORKER_FLAG = '--_detached-worker';
 export const DETACH_NONCE_ENV = 'BRC_DETACH_NONCE';
@@ -23,6 +23,7 @@ const HANDOFF_MAX_AGE_MS = 30_000;
 export interface DetachedAgentRecord {
   pid: number;
   procStartTicks?: string;
+  winCreationDate?: string;
   mode: 'standard' | 'lab';
   profile?: string;
   authorizedCapabilities?: string[];
@@ -58,6 +59,7 @@ export interface ProcessInspector {
   isAlive?: (pid: number) => boolean;
   readProcStartTicks?: (pid: number) => string | undefined;
   readProcCmdline?: (pid: number) => string | undefined;
+  readWinProcInfo?: (pid: number) => { creationDate?: string; commandLine?: string } | undefined;
   sendSignal?: (pid: number, signal: NodeJS.Signals) => void;
 }
 
@@ -139,6 +141,30 @@ export function readLinuxProcCmdline(pid: number): string | undefined {
   }
 }
 
+export function readWindowsProcInfo(pid: number): { creationDate?: string; commandLine?: string } | undefined {
+  if (process.platform !== 'win32' || !Number.isInteger(pid) || pid <= 0) return undefined;
+  try {
+    const out = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue; if ($p) { @{ c = [string]$p.CreationDate; l = [string]$p.CommandLine } | ConvertTo-Json -Compress }`,
+      ],
+      { encoding: 'utf8', timeout: 4000, windowsHide: true },
+    ).trim();
+    if (!out) return undefined;
+    const parsed = JSON.parse(out) as { c?: string; l?: string };
+    return {
+      creationDate: parsed.c || undefined,
+      commandLine: parsed.l || undefined,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 export function isMatchingBrcProcess(record: DetachedAgentRecord, inspector: ProcessInspector = {}): boolean {
   const plat = inspector.platform ?? process.platform;
   const isAlive = inspector.isAlive ?? defaultIsAlive;
@@ -162,6 +188,24 @@ export function isMatchingBrcProcess(record: DetachedAgentRecord, inspector: Pro
         lower.includes('brc-agent') ||
         (lower.includes('node') && lower.includes(cliBase));
       if (!looksLikeBrc) return false;
+    }
+  } else if (plat === 'win32') {
+    const readWin = inspector.readWinProcInfo ?? readWindowsProcInfo;
+    const info = readWin(record.pid);
+    if (info) {
+      if (record.winCreationDate && info.creationDate && info.creationDate !== record.winCreationDate) {
+        return false;
+      }
+      if (info.commandLine) {
+        const lower = info.commandLine.toLowerCase();
+        const cliBase = path.basename(record.cliPath || 'cli.js').toLowerCase();
+        const looksLikeBrc =
+          lower.includes(DETACH_WORKER_FLAG) ||
+          lower.includes('brc-lab-agent') ||
+          lower.includes('brc-agent') ||
+          (lower.includes('node') && lower.includes(cliBase));
+        if (!looksLikeBrc) return false;
+      }
     }
   }
   return true;
@@ -216,8 +260,8 @@ export function inspectDetachedInstance(
 
 export function validateDetachLaunch(args: readonly string[], platform: NodeJS.Platform): void {
   if (!args.includes('--detach')) return;
-  if (platform !== 'linux') {
-    throw new Error('--detach is supported on Linux only. On Windows or macOS, run in the foreground or use --install-service.');
+  if (platform !== 'linux' && platform !== 'win32' && platform !== 'darwin') {
+    throw new Error(`--detach is not supported on platform "${platform}".`);
   }
   const incompatible = [
     '--install-service',
@@ -323,15 +367,18 @@ export function consumeDetachHandoff(
 }
 
 export function registerDetachedProcess(
-  info: Omit<DetachedAgentRecord, 'pid' | 'procStartTicks' | 'startedAt' | 'logFile'>,
+  info: Omit<DetachedAgentRecord, 'pid' | 'procStartTicks' | 'winCreationDate' | 'startedAt' | 'logFile'>,
   paths: DetachPaths = getDetachPaths(),
   inspector: ProcessInspector = {},
 ): DetachedAgentRecord {
   const readTicks = inspector.readProcStartTicks ?? readLinuxProcStartTicks;
+  const readWin = inspector.readWinProcInfo ?? readWindowsProcInfo;
+  const winInfo = (inspector.platform ?? process.platform) === 'win32' ? readWin(process.pid) : undefined;
   const record: DetachedAgentRecord = {
     ...info,
     pid: process.pid,
     procStartTicks: readTicks(process.pid),
+    ...(winInfo?.creationDate ? { winCreationDate: winInfo.creationDate } : {}),
     startedAt: new Date().toISOString(),
     logFile: paths.logFile,
   };
@@ -401,6 +448,7 @@ export async function launchDetachedAgent(opts: {
 
   const child = spawn(process.execPath, childArgs, {
     detached: true,
+    windowsHide: true,
     stdio: ['ignore', logFd, logFd],
     env: childEnv,
   });

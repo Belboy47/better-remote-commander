@@ -49,7 +49,7 @@ import {
   validateDetachLaunch,
 } from './runtime/detach.js';
 
-const AGENT_VERSION = '3.0.0';
+const AGENT_VERSION = '3.1.0';
 
 function arg(name: string, env?: string, def?: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -86,20 +86,25 @@ if (flag('help') || process.argv.includes('-h')) {
     '  --forget-relay | --logout      forget saved relay URL and local pairing, then exit',
     '  --non-interactive              never prompt or wait; use saved credentials or --relay',
     '',
-    'Permissions & laboratory mode:',
+    'Permissions & laboratory mode (Linux & Windows):',
     '  --allow-dir <path>             restrict file tools to a directory (repeatable; persisted)',
-    '  --lab-mode                     Linux root lab session: temporary / scope + authorized',
-    '                                 networking/firewall tools (iptables/ip6tables/nft/ufw/',
-    '                                 firewall-cmd/ip/tc/wg/diagnostics); unrelated blocklist',
-    '                                 protections remain active; never persisted to config.json',
+    '  --lab-mode                     Linux root / Windows Admin lab session: temporary host scope',
+    '                                 + authorized firewall/networking tools (iptables/nft/ufw/ip/tc',
+    '                                 on Linux; netsh/route/ipconfig/wg on Windows); unrelated',
+    '                                 blocklist protections remain active; never persisted',
     '',
-    'Detached execution & lifecycle (Linux):',
+    'Detached execution & lifecycle (Linux, Windows & macOS):',
     '  --detach                       complete local authorization/pairing, then detach so the',
-    '                                 agent survives SSH disconnect (does not enable boot startup)',
+    '                                 agent survives terminal/SSH close (no boot service created)',
     '  --status                       show status of the detached BRC agent instance',
     '  --stop                         gracefully stop the detached BRC agent instance',
     '  --restart                      gracefully stop and relaunch the detached BRC agent',
     '  --logs [--lines <N>]           show the last N lines (default 50) of detached agent logs',
+    '',
+    'Optional extensions (on-demand; not downloaded during npm install):',
+    '  --enable-pdf-browser           install & enable optional md-to-pdf / Chromium extension',
+    '  --disable-pdf-browser          disable optional PDF browser extension',
+    '  --pdf-browser-status           show optional PDF browser extension status',
     '',
     'Background service, plugins & diagnostics:',
     '  --install-service [--service-log] | --uninstall-service   OS login service management',
@@ -118,8 +123,7 @@ if (flag('help') || process.argv.includes('-h')) {
     'Migration (v3.0.0):',
     '  `brc` replaces the previous `brc-agent` and `brc-lab-agent` executables.',
     'Limitations:',
-    '  --detach is Linux-only and requires local interactive authorization before detaching.',
-    '  --lab-mode requires Linux root and cannot be combined with --allow-dir or --install-service.',
+    '  --lab-mode requires Linux root or Windows Administrator and cannot be combined with --allow-dir or --install-service.',
     'While running in a foreground terminal: M settings, S status, L recent activity, V compact/verbose, ? help, Ctrl+C stop.',
   ].join('\n'));
   process.exit(0);
@@ -133,6 +137,26 @@ if (process.argv.slice(2).length === 0 && !!process.stdin.isTTY && !!process.std
     cliPath: fileURLToPath(new URL('./cli.js', import.meta.url)),
   });
   process.exit(code);
+}
+
+// Optional PDF browser extension management (on-demand).
+if (flag('pdf-browser-status')) {
+  const { getPdfBrowserStatus } = await import('./runtime/pdf-browser.js');
+  const st = getPdfBrowserStatus();
+  console.log(`PDF browser extension: ${st.enabled ? 'enabled' : 'disabled'} (${st.installed ? 'installed' : 'not installed'}) [${st.extensionDir}]`);
+  process.exit(0);
+}
+if (flag('enable-pdf-browser')) {
+  const { enablePdfBrowser } = await import('./runtime/pdf-browser.js');
+  const res = await enablePdfBrowser();
+  console.log(res.message);
+  process.exit(res.ok ? 0 : 1);
+}
+if (flag('disable-pdf-browser')) {
+  const { disablePdfBrowser } = await import('./runtime/pdf-browser.js');
+  const res = disablePdfBrowser(undefined, { removeFiles: flag('remove-files') });
+  console.log(res.message);
+  process.exit(0);
 }
 
 // Detached lifecycle management commands (read-only status/logs or graceful stop/restart).
@@ -172,16 +196,17 @@ if (flag('restart')) {
     console.log(`Cleared stale detached process record for PID ${prev.record.pid}.`);
   }
 
+  const detachSupported = process.platform === 'linux' || process.platform === 'win32' || process.platform === 'darwin';
   const forwarded = process.argv.slice(2).filter((a) => a !== '--restart');
   let nextArgs: string[];
   if (forwarded.length > 0) {
     nextArgs = forwarded;
-    if (process.platform === 'linux' && !nextArgs.includes('--detach')) {
+    if (detachSupported && !nextArgs.includes('--detach')) {
       nextArgs.push('--detach');
     }
   } else if (prev.state === 'running' && prev.record.argvSummary.length > 0) {
     nextArgs = prev.record.argvSummary.filter((a) => a !== '--non-interactive');
-    if (process.platform === 'linux' && !nextArgs.includes('--detach')) {
+    if (detachSupported && !nextArgs.includes('--detach')) {
       nextArgs.push('--detach');
     }
   } else {

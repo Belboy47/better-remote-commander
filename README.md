@@ -71,8 +71,8 @@ sudo apt-get install -y nodejs
 node -v
 npm -v
 
-# Headless install (skips Puppeteer Chromium download)
-PUPPETEER_SKIP_DOWNLOAD=true npm install -g @belboy47/brc-agent
+# Clean install (no Puppeteer/Chromium downloaded by default)
+npm install -g @belboy47/brc-agent
 
 brc --version
 ```
@@ -80,7 +80,7 @@ brc --version
 ### Updating an Existing Installation
 
 ```bash
-PUPPETEER_SKIP_DOWNLOAD=true npm update -g @belboy47/brc-agent
+npm update -g @belboy47/brc-agent
 ```
 
 You can also check for and install updates directly from inside the interactive manager (`brc` → option `10`), which stops any running detached agent safely before upgrading and never silently restarts with elevated permissions.
@@ -88,7 +88,6 @@ You can also check for and install updates directly from inside the interactive 
 ### Windows Installation
 
 ```powershell
-$env:PUPPETEER_SKIP_DOWNLOAD = "true"
 npm install -g @belboy47/brc-agent
 brc --version
 ```
@@ -96,28 +95,39 @@ brc --version
 Update in PowerShell:
 
 ```powershell
-$env:PUPPETEER_SKIP_DOWNLOAD = "true"
 npm update -g @belboy47/brc-agent
 ```
 
+### Optional PDF Browser Extension (On-Demand)
+
+Markdown-to-PDF rendering (`write_pdf`) is **not** installed by default so `npm install` stays fast and lightweight. Enable or disable it anytime:
+
+```bash
+brc --enable-pdf-browser
+brc --disable-pdf-browser
+brc --pdf-browser-status
+```
+
+Or toggle it directly inside the interactive manager under **7) Features & Modes**.
+
 ## Interactive BRC Manager
 
-Run `brc` with no arguments in an interactive terminal to open the manager:
+Run `brc` with no arguments in an interactive terminal to open the manager (identical workflow on Linux and Windows):
 
 ```text
-+--------------------------------------------------------------------------+
-|  BRC v3.0.0  |  Better Remote Commander Interactive Manager              |
-+--------------------------------------------------------------------------+
-|  Agent State     : RUNNING (PID 18422, uptime 2h 14m 8s)                 |
-|  Relay Status    : connected                                             |
-|  Device Name     : lab-node-01                                           |
-|  Relay Address   : https://relay.example.com                             |
-|  Active Profile  : lab-networking                                        |
-|  Execution Mode  : detached                                              |
-+--------------------------------------------------------------------------+
++----------------------------------------------------------------------------+
+|  BRC v3.1.0 (linux)  |  Better Remote Commander Interactive Manager        |
++----------------------------------------------------------------------------+
+|  Agent State     : RUNNING (PID 18422, uptime 2h 14m 8s)                   |
+|  Relay Status    : connected                                               |
+|  Device Name     : lab-node-01                                             |
+|  Relay Address   : https://relay.example.com                               |
+|  Active Profile  : lab-networking                                          |
+|  Execution Mode  : detached                                                |
++----------------------------------------------------------------------------+
 
-  1) Start agent                       7) Manage permissions
-  2) Stop agent                        8) Configure execution preferences
+  1) Start agent                       7) Features & Modes (flags & toggles)
+  2) Stop agent                        8) Manage permissions & capabilities
   3) Restart agent                     9) View agent logs
   4) Display detailed agent status    10) Check for and install BRC updates
   5) Configure relay & device name    11) Stop agent and exit manager
@@ -126,11 +136,14 @@ Run `brc` with no arguments in an interactive terminal to open the manager:
 Select an option [1-12]:
 ```
 
-### Default Detached Workflow (Linux)
-1. Run `brc` (or `sudo brc` for laboratory networking).
-2. Configure relay address, device name, directories, and permission profile once (saved in `~/.brc/config.json`).
-3. Choose **1) Start agent**. Any required pairing/authorization runs interactively first, then the agent detaches automatically on Linux.
-4. Choose **12) Exit manager** or disconnect SSH—the authorized agent stays running.
+### Features & Modes (`brc` → option `7`)
+Inspect and toggle every CLI-equivalent feature in one screen—showing both **Saved** and **Live** status (`--detach`, `--lab-mode`, `--no-browser`, `--no-plugins`, `--enable-pdf-browser`, scoped capability groups, and `--allow-dir`), with explicit confirmation for elevated modes and controlled restart prompts.
+
+### Default Detached Workflow (Linux & Windows)
+1. Run `brc` (or `sudo brc` on Linux / elevated Administrator terminal on Windows for laboratory networking).
+2. Configure relay address, device name, directories, and features once (saved in `~/.brc/config.json`).
+3. Choose **1) Start agent**. Any required pairing/authorization runs interactively first, then the agent detaches automatically (hidden console window on Windows, `SIGHUP`-immune on Linux).
+4. Choose **12) Exit manager** or close the terminal/SSH session—the authorized agent stays running.
 
 ## Manual CLI Usage
 
@@ -140,16 +153,17 @@ Passing arguments runs the requested operation directly without opening the mana
 # Foreground standard launch
 brc --relay https://relay.example.com --name server-01 --no-browser --no-plugins
 
-# Linux laboratory networking + detached launch
+# Laboratory networking + detached launch (Linux root or Windows Admin)
 sudo brc --relay https://relay.example.com --name lab-node-01 --lab-mode --no-browser --no-plugins --detach
 
-# Lifecycle commands (operate on the same instance as the manager)
+# Lifecycle commands (Linux & Windows; operate on the same instance as the manager)
 brc --status
 brc --logs --lines 100
 brc --restart
 brc --stop
 
-# Version and help
+# Optional PDF browser extension, version & help
+brc --enable-pdf-browser
 brc --version
 brc --help
 ```
@@ -160,20 +174,19 @@ brc --help
 
 All manager preferences and CLI policies share a single source of truth (`~/.brc/config.json`, written atomically with `0700`/`0600` permissions) alongside `~/.brc/credentials.json`:
 
-- **Permission profiles (`brc` → option `7`)**:
+- **Permission profiles (`brc` → option `7` or `8`)**:
   - `standard`: Default safety blocklist and saved `allowedDirectories`.
-  - `lab-networking`: Linux `root` opt-in granting temporary `/` scope and authorized Linux firewall/networking/diagnostic commands (`iptables`, `ip6tables`, `iptables-save/restore`, `ip6tables-save/restore`, `nft`, `ufw`, `firewalld`, `firewall-cmd`, `ip`, `tc`, `wg`, `wg-quick`, `openvpn`, `ipsec`, `sysctl`, `iperf3`, `tcpdump`, `ping`, `mtr`, `ss`, etc.).
+  - `lab-networking`: Linux `root` or Windows Administrator opt-in granting temporary host scope and authorized firewall/networking/diagnostic commands (`iptables`, `ip6tables`, `nft`, `ufw`, `firewall-cmd`, `ip`, `tc`, `wg`, `iperf3`, `tcpdump`, `ping`, `mtr`, `ss` on Linux; `netsh`, `ipconfig`, `route`, `arp`, `ping`, `tracert`, `wg`, `iperf3` on Windows).
   - `custom`: Explicit local authorization of individual scoped capability groups (`networking-firewall`, `system-services`, `storage-mounts`, `user-accounts`, `power-control`, `windows-admin`), each requiring fresh local confirmation and revocable at any time.
 - **Permitted directory manager (`brc` → option `6`)**:
   - List, add, remove, and reset `allowedDirectories` with path existence, directory-type, and symlink real-path validation.
   - Clearly distinguishes BRC's application-level allowlist from OS-level user/group permissions and offers a controlled restart when a running agent needs to apply changes.
 
-## Security Model & Platform Limitations
+## Security Model & Platform Parity
 
 - **Local operator control**: Permission profiles, capability groups, `blockedCommands`, and `allowedDirectories` can only be changed locally on the host. Remote MCP `set_config_value` calls attempting to modify them are rejected.
-- **No silent boot persistence**: `--detach` survives SSH disconnect without creating `systemd` units or enabling boot startup. Use `--install-service` (standard mode) only when you explicitly want OS login startup.
-- **Detached worker verification**: Detached workers consume a single-use `0600` local handoff token written by the interactive parent process and validate process identity via Linux `/proc/<pid>/stat` start ticks and `cmdline` before signaling.
-- **Platform limitations**: `--detach` and `--lab-mode` are Linux-only. On Windows and macOS, the manager runs agents in foreground mode (or use `--install-service` for OS login startup).
+- **No silent boot persistence**: `--detach` survives terminal/SSH close without creating `systemd` units or Windows Task Scheduler tasks. Use `--install-service` (standard mode) only when you explicitly want OS login startup.
+- **Detached worker verification**: Detached workers consume a single-use `0600` local handoff token written by the interactive parent process and verify process identity before signaling (`/proc/<pid>/stat` start ticks + `cmdline` on Linux; `Win32_Process` `CreationDate` + `CommandLine` on Windows).
 
 ## Attribution and Licensing
 

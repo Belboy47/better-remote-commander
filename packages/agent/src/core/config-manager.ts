@@ -6,6 +6,7 @@ import os from 'os';
 import lockfile from 'proper-lockfile';
 import { VERSION } from './version.js';
 import { CONFIG_FILE } from './config.js';
+import { isWindowsAdmin } from '../runtime/lab-mode.js';
 import {
   applyPermissionOverlay,
   normalizeCapabilities,
@@ -383,8 +384,13 @@ class ConfigManager {
 
   /** Called by the local CLI before connecting; not exposed as a tool. */
   enableLabSession(): void {
-    if (process.platform !== 'linux' || process.getuid?.() !== 0)
-      throw new Error('Lab session requires Linux root.');
+    if (process.platform === 'linux') {
+      if (process.getuid?.() !== 0) throw new Error('Lab session on Linux requires root.');
+    } else if (process.platform === 'win32') {
+      if (!isWindowsAdmin()) throw new Error('Lab session on Windows requires Administrator privileges.');
+    } else {
+      throw new Error('Lab session requires Linux root or Windows Administrator.');
+    }
     this.labSession = true;
   }
 
