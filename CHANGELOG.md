@@ -2,6 +2,12 @@
 
 All notable changes to this independently maintained Better Remote Commander (BRC) project are documented in this file.
 
+## [3.1.3] - 2026-12-05
+
+### Fixed
+- **Windows `spawn EINVAL` in update checker & PDF browser installer (`packages/agent/src/runtime/updater.ts`, `packages/agent/src/runtime/pdf-browser.ts`)**:
+  - Enabled `shell: true` on `win32` when invoking `npm.cmd` via `execFile`, fixing Node.js 24's Windows `.cmd` spawn restriction (CVE-2024-27980).
+
 ## [3.1.2] - 2026-12-05
 
 ### Changed

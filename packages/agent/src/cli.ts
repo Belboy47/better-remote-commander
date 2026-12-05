@@ -49,7 +49,7 @@ import {
   validateDetachLaunch,
 } from './runtime/detach.js';
 
-const AGENT_VERSION = '3.1.2';
+const AGENT_VERSION = '3.1.3';
 
 function arg(name: string, env?: string, def?: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);

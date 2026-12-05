@@ -75,7 +75,7 @@ test('unified brc executable replaces brc-agent and brc-lab-agent and omits defa
   const pkgPath = new URL('../package.json', import.meta.url);
   const pkg = JSON.parse(await fs.readFile(pkgPath, 'utf8'));
   assert.equal(pkg.name, '@belboy47/brc-agent');
-  assert.equal(pkg.version, '3.1.2');
+  assert.equal(pkg.version, '3.1.3');
   assert.deepEqual(pkg.bin, { brc: 'dist/cli.js' });
   assert.equal(pkg.bin['brc-agent'], undefined);
   assert.equal(pkg.bin['brc-lab-agent'], undefined);
@@ -85,7 +85,7 @@ test('unified brc executable replaces brc-agent and brc-lab-agent and omits defa
 test('CLI supports --version and --help directly without opening manager', () => {
   const cliPath = new URL('../dist/cli.js', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
   const ver = execFileSync(process.execPath, [cliPath, '--version'], { encoding: 'utf8' });
-  assert.match(ver, /^brc 3\.1\.2 \(core /);
+  assert.match(ver, /^brc 3\.1\.3 \(core /);
   const help = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
   assert.match(help, /--restart/);
   assert.match(help, /--version/);
@@ -379,7 +379,7 @@ test('interactive manager end-to-end navigation: configure, directories, permiss
 
   try {
     const exitCode = await runManager({
-      version: '3.1.2',
+      version: '3.1.3',
       cliPath: '/usr/bin/brc',
       brcHome: home,
       platform: 'linux',
@@ -420,7 +420,7 @@ test('interactive manager end-to-end navigation: configure, directories, permiss
     assert.ok(io.keyReads >= 10, 'Expected single-key readKey() to be used for menu selections');
 
     const output = io.lines.join('\n');
-    assert.match(output, /BRC v3\.1\.2/);
+    assert.match(output, /BRC v3\.1\.3/);
     assert.match(output, /Detached agent \(PID 7777\) remains running/);
 
     // Verify dashboard rendering cleanly displays version, state, relay, profile, mode.

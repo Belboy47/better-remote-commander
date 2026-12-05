@@ -61,7 +61,10 @@ export function compareSemver(a: string, b: string): number {
 }
 
 async function defaultRun(cmd: string, args: string[], env: NodeJS.ProcessEnv): Promise<{ stdout: string; stderr: string }> {
-  const res = await execFileAsync(cmd, args, {
+  const isWin = process.platform === 'win32';
+  const file = isWin ? (process.env.ComSpec || 'cmd.exe') : cmd;
+  const finalArgs = isWin ? ['/d', '/s', '/c', [cmd, ...args].join(' ')] : args;
+  const res = await execFileAsync(file, finalArgs, {
     env,
     timeout: 120_000,
     maxBuffer: 4 * 1024 * 1024,

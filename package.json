@@ -1,7 +1,7 @@
 {
     "name":  "brc",
     "private":  true,
-    "version":  "3.1.2",
+    "version":  "3.1.3",
     "description":  "Better Remote Commander (BRC) - execution and infrastructure-management agent + MCP relay for AI-assisted engineering",
     "license":  "MIT",
     "repository":  {
