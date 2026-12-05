@@ -2,56 +2,53 @@
 
 All notable changes to this independently maintained Better Remote Commander (BRC) project are documented in this file.
 
+## [3.0.0] - 2026-12-05
+
+Unified CLI (`brc`) and interactive terminal management release for `@belboy47/brc-agent`.
+
+### Breaking Changes & Migration
+- **Unified `brc` executable**: Replaced `brc-agent` and `brc-lab-agent` with a single public CLI entry point: `brc`.
+  - Update scripts and launch commands from `brc-lab-agent` / `brc-agent` to `brc`.
+  - Existing `~/.brc/credentials.json` and `~/.brc/config.json` files remain compatible.
+  - `brc --stop` and `brc --status` recognize legacy v2.0.18 detached process records (`brc-lab-agent` / `brc-agent`) so upgrades do not leave orphaned running processes.
+
+### Added
+- **Interactive BRC Manager (`packages/agent/src/manager.ts`)**:
+  - Running `brc` with no arguments in an interactive TTY opens the terminal manager displaying installed version, running/stopped state, PID & uptime, observable relay connection state, device name, relay URL, active vs. saved permission profile, and execution mode.
+  - Full 12-action menu: Start agent, Stop agent, Restart agent, Detailed status, Configure relay & device name, Manage permitted directories, Manage permissions, Configure execution preferences, View redacted logs, Check for and install npm updates, Stop agent & exit, and Exit leaving running agent unaffected.
+  - Agents launched through the manager default to `--detach` on Linux (completing interactive pairing/authorization before detaching) and foreground mode on unsupported platforms, without creating boot services.
+- **Persistent local configuration (`packages/agent/src/runtime/manager-config.ts`)**:
+  - Stores reusable local preferences (`relayUrl`, `deviceName`, `permissionProfile`, `authorizedCapabilities`, `openBrowser`, `enablePlugins`, `detachByDefault`) inside the existing `~/.brc/config.json` with atomic `0700`/`0600` writes, input validation, and corrupt-file recovery.
+- **Scoped local permission management (`packages/agent/src/runtime/permissions.ts`)**:
+  - Supports `standard`, `lab-networking`, and `custom` profiles plus explicit local authorization/revocation of scoped capability groups (`networking-firewall`, `system-services`, `storage-mounts`, `user-accounts`, `power-control`, `windows-admin`) with fresh local confirmation and controlled restart prompts.
+  - Exposed `permissionProfile` and `authorizedCapabilities` in `get_config`.
+- **Permitted directory manager (`packages/agent/src/runtime/directories.ts`)**:
+  - Dedicated submenu for listing, adding, removing, and resetting `allowedDirectories` with path existence, directory-type, and symlink real-path validation, clearly distinguishing BRC scope from OS file permissions.
+- **Operator-approved update management (`packages/agent/src/runtime/updater.ts`)**:
+  - Checks `@belboy47/brc-agent` on npm, displays installed vs. available versions, stops any running detached agent safely before updating with `PUPPETEER_SKIP_DOWNLOAD=true`, never silently restarts with elevated permissions, and provides manual recovery commands on failure.
+- **Additional manual CLI flags**:
+  - Added `--restart` (stops and relaunches detached agent preserving configuration/authorization) and `--version` / `-v`.
+- **Automated test coverage (`packages/agent/test/manager.test.mjs`)**:
+  - Added 9 comprehensive test suites covering unified `brc` packaging, `--version`/`--help`, config persistence & corrupt-JSON recovery, scoped permission overlays, directory validation, default detached vs. foreground launch args, updater logic, v2.0.18 backward migration, and end-to-end scripted interactive manager navigation.
+
+### Security & Authorization
+- Remote MCP callers remain strictly blocked from modifying `blockedCommands`, `allowedDirectories`, `managerPreferences`, `executionMode`, or `authorizedCapabilities`.
+- Temporary `--lab-mode` overlays are never persisted to `config.json`.
+- Detached worker handoff verification, secret redaction, and Linux `/proc/<pid>/stat` PID-reuse protection remain enforced.
+
+### Known Limitations
+- Live Linux host acceptance tests (SSH disconnect survival, live Linux root `iptables`/`ip6tables`/`nft`/`ip`/`tc` mutations, and clean Linux Node.js 24 upgrade from `2.0.18` → `3.0.0`) require an online Linux test machine and were not executed in this Windows-only build environment.
+- `--detach` and `--lab-mode` remain Linux-only.
+
 ## [2.0.18] - 2026-12-05
 
 First regular public release of `@belboy47/brc-agent` from the owner-controlled repository (`https://github.com/Belboy47/better-remote-commander`), superseding the experimental `2.0.17-lab.1` prerelease.
 
 ### Added
-- **Extended Linux laboratory networking & firewall authorization (`--lab-mode`)**:
-  - Locally authorized root `--lab-mode` sessions now permit legitimate Linux firewall and network-engineering commands (`iptables`, `ip6tables`, `iptables-save`, `iptables-restore`, `ip6tables-save`, `ip6tables-restore`, `iptables-nft`, `ip6tables-nft`, `iptables-legacy`, `ip6tables-legacy`, `ebtables`, `arptables`, `nft`, `ufw`, `firewalld`, `firewall-cmd`, `firewall`, `ipset`, `conntrack`, `ip`, `tc`, `ss`, `netstat`, `route`, `ifconfig`, `brctl`, `bridge`, `ethtool`, `sysctl`, `nmcli`, `networkctl`, `resolvectl`, `dhclient`, `arp`, `ndisc6`, `wg`, `wg-quick`, `openvpn`, `ipsec`, `swanctl`, `socat`, `ping`, `ping6`, `traceroute`, `traceroute6`, `tracepath`, `mtr`, `iperf`, `iperf3`, `tcpdump`, `tshark`, `nmap`, `dig`, `nslookup`, `host`, `nc`, `ncat`, `curl`, `wget`, `whois`) via an explicit runtime-only session overlay.
-  - Exposed `labCapabilities` in `get_config` so operators and auditing tools can inspect active session capabilities.
-- **Linux detached execution (`--detach`) and lifecycle commands**:
-  - Added `--detach` on Linux so an authorized agent continues running after SSH disconnection without requiring `tmux`, `screen`, or creating a persistent boot service.
-  - Added lifecycle management flags: `--status`, `--stop`, and `--logs [--lines <N>]`.
-  - Implemented duplicate-instance prevention, stale PID-record cleanup, Linux `/proc/<pid>/stat` start-ticks + `cmdline` verification against PID reuse, `0700`/`0600` state and log file permissions, secret redaction in logs, startup failure detection, and graceful `SIGTERM` shutdown with verified `SIGKILL` fallback.
-- **General executable alias**:
-  - Added `brc-agent` as an executable alias alongside `brc-lab-agent` (preserving full backward compatibility for existing scripts and installations).
-- **Regression test suite**:
-  - Expanded `packages/agent/test/lab-mode.test.mjs` and added `packages/agent/test/detach.test.mjs` covering standard policy enforcement, lab networking authorization, remote privilege-elevation prevention, one-time detach handoff validation, secret redaction, recycled-PID protection, stale-record handling, and lifecycle management.
-
-### Changed
-- **Package identity & metadata**:
-  - Updated `packages/agent/package.json` to `@belboy47/brc-agent@2.0.18` with repository, homepage, and issues URLs pointing to `https://github.com/Belboy47/better-remote-commander`, `engines.node >= 22.13`, and bundled `LICENSE`, `NOTICE`, and `LICENSE-desktop-commander`.
-  - Updated CLI `--help` output and console banners (`consoleBanner` / `connectionPanel`) to reflect `--detach`, lifecycle commands, and authorized lab networking.
-- **Release workflow safety**:
-  - Converted `.github/workflows/release.yml` to manual `workflow_dispatch` strictly scoped to `@belboy47/brc-agent`, preventing accidental publication of upstream-owned package names (`brc-shared`, `brc-agent`, `brc-relay`).
-- **Repository hygiene**:
-  - Updated `.gitignore` to exclude local tarball and release-staging directories (`*.tgz`, `release-lab-*/`, `packages/agent/dist-lab/`, `packages/agent/*.tar.gz`).
-
-### Security & Authorization
-- **Prevented remote privilege elevation via `set_config_value`**:
-  - Remote MCP callers are now blocked from modifying `blockedCommands` or `allowedDirectories` in both standard and lab modes; security policy changes must be made locally by the host operator.
-  - `get_config` now marks `blockedCommands` and `allowedDirectories` as `editable: false`.
-- **Preserved default protections**:
-  - Standard mode continues to enforce `allowedDirectories` and the full `blockedCommands` blocklist (including `iptables` and `firewall`).
-  - Lab mode never mutates `config.json`, never modifies firewall/network state on startup, and keeps all unrelated blocked commands (`mkfs`, `format`, `fdisk`, `dd`, `sudo`, `su`, `passwd`, `useradd`, `shutdown`, `reboot`, `poweroff`, `visudo`, etc.) blocked.
-- **Detached worker handoff verification**:
-  - Detached workers require a short-lived, single-use `0600` local handoff token written by the interactive parent process, preventing unattended scripts from bypassing interactive authorization for `--lab-mode`.
-  - Device tokens are never passed in child CLI arguments, state files, or log files.
-
-### Compatibility
-- Fully compatible with the existing deployed BRC relay protocol (`brc-shared@2.0.17`); no relay changes or redeployment required.
-- Preserves `--relay`, `--name`, `--lab-mode`, `--no-browser`, `--no-plugins`, `--allow-dir`, `--install-service`, `--uninstall-service`, and the `brc-lab-agent` executable.
-- `PUPPETEER_SKIP_DOWNLOAD=true npm update -g @belboy47/brc-agent` upgrades directly to `2.0.18` without needing a distribution tag.
-
-### Documentation
-- Rewrote root `README.md` with Overview, Vision (implemented vs. future objectives), Architecture (with Mermaid diagram), Linux Node.js 24 LTS + NodeSource APT verification and Windows installation guides, Usage, Security Model, Roadmap, and Attribution/Licensing.
-- Updated `packages/agent/README.md` and created this `CHANGELOG.md`.
-
-### Known Limitations
-- `--detach` is Linux-only; Windows and macOS continue to use foreground execution or `--install-service`.
-- Live Linux SSH-disconnect, live Linux root firewall-mutation, and clean Linux Node.js 24 container/VM install tests require an online Linux host and should be verified on a designated Linux test environment when available.
-- Only one detached instance per `BRC_HOME` is supported in this release (use distinct `BRC_HOME` directories for multiple concurrent detached instances).
+- Extended Linux `--lab-mode` networking & firewall authorization (`iptables`, `ip6tables`, `iptables-save/restore`, `ip6tables-save/restore`, `nft`, `ufw`, `firewalld`, `firewall-cmd`, `ip`, `tc`, `wg`, `wg-quick`, `iperf3`, `tcpdump`, `ping`, `mtr`, `ss`, etc.).
+- Linux detached execution (`--detach`) and lifecycle commands (`--status`, `--stop`, `--logs [--lines N]`).
+- Remote privilege-elevation protection blocking remote `set_config_value` mutations of `blockedCommands` and `allowedDirectories`.
+- Rewrote `README.md`, updated `packages/agent/README.md`, and hardened `.github/workflows/release.yml` to manual `workflow_dispatch` scoped strictly to `@belboy47/brc-agent`.
 
 ## [2.0.17-lab.1] - 2026-11-17
 

@@ -49,7 +49,7 @@ import {
   validateDetachLaunch,
 } from './runtime/detach.js';
 
-const AGENT_VERSION = '2.0.18';
+const AGENT_VERSION = '3.0.0';
 
 function arg(name: string, env?: string, def?: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -64,12 +64,20 @@ if (flag('verbose') || debug) activity.setConsoleMode('verbose');
 else if (flag('compact')) activity.setConsoleMode('compact');
 const log = (level: 'info' | 'warn' | 'error' | 'debug', msg: string) => activity.log(level, msg);
 
-if (flag('help')) {
+if (flag('version') || process.argv.includes('-v')) {
+  console.log(`brc ${AGENT_VERSION} (core ${CORE_VERSION})`);
+  process.exit(0);
+}
+
+if (flag('help') || process.argv.includes('-h')) {
   console.log([
-    'brc-lab-agent [options]   (alias: brc-agent)',
+    `brc v${AGENT_VERSION} — Better Remote Commander unified CLI & interactive manager`,
+    '',
+    'Interactive manager:',
+    '  brc                            open the interactive BRC manager (when run in a TTY)',
+    '                                 (non-interactive no-arg runs connect using saved config)',
     '',
     'Connection & enrollment:',
-    '  (no options)                   interactive setup or auto-connect to saved relay after 4 s',
     '  --relay <base-url>             relay base URL (e.g. https://relay.example.com)',
     '  --name <name>                  device name shown in connected clients (default: hostname)',
     '  --no-browser                   print pairing URL instead of opening a browser',
@@ -90,6 +98,7 @@ if (flag('help')) {
     '                                 agent survives SSH disconnect (does not enable boot startup)',
     '  --status                       show status of the detached BRC agent instance',
     '  --stop                         gracefully stop the detached BRC agent instance',
+    '  --restart                      gracefully stop and relaunch the detached BRC agent',
     '  --logs [--lines <N>]           show the last N lines (default 50) of detached agent logs',
     '',
     'Background service, plugins & diagnostics:',
@@ -97,14 +106,17 @@ if (flag('help')) {
     '  --no-plugins                   run without default plugin installs this session',
     '  --list-plugins | --add-plugin <id> | --remove-plugin <id> | --enable-plugin <id> | --disable-plugin <id> | --update-plugins',
     '  --compact | --verbose | --debug   console verbosity',
+    '  --version | -v                 print installed BRC version and exit',
+    '  --help | -h                    print this help message and exit',
     '',
     'Examples:',
-    '  brc-lab-agent --relay https://relay.example.com --name server-01 --no-browser --no-plugins',
-    '  sudo brc-lab-agent --relay https://relay.example.com --name lab-01 --lab-mode --detach --no-browser --no-plugins',
-    '  brc-lab-agent --status',
-    '  brc-lab-agent --logs --lines 100',
-    '  brc-lab-agent --stop',
+    '  brc',
+    '  brc --relay https://relay.example.com --name server-01 --no-browser --no-plugins',
+    '  sudo brc --relay https://relay.example.com --name lab-01 --lab-mode --detach --no-browser --no-plugins',
+    '  brc --status | brc --logs --lines 100 | brc --restart | brc --stop',
     '',
+    'Migration (v3.0.0):',
+    '  `brc` replaces the previous `brc-agent` and `brc-lab-agent` executables.',
     'Limitations:',
     '  --detach is Linux-only and requires local interactive authorization before detaching.',
     '  --lab-mode requires Linux root and cannot be combined with --allow-dir or --install-service.',
@@ -113,7 +125,17 @@ if (flag('help')) {
   process.exit(0);
 }
 
-// Detached lifecycle management commands (read-only status/logs or graceful stop).
+// Unified entry point: no arguments in an interactive TTY opens the BRC Manager.
+if (process.argv.slice(2).length === 0 && !!process.stdin.isTTY && !!process.stdout.isTTY) {
+  const { runManager } = await import('./manager.js');
+  const code = await runManager({
+    version: AGENT_VERSION,
+    cliPath: fileURLToPath(new URL('./cli.js', import.meta.url)),
+  });
+  process.exit(code);
+}
+
+// Detached lifecycle management commands (read-only status/logs or graceful stop/restart).
 if (flag('status')) {
   const res = getDetachedStatus();
   console.log(res.message);
@@ -122,7 +144,7 @@ if (flag('status')) {
 if (flag('stop')) {
   const res = await stopDetachedAgent();
   console.log(res.message);
-  process.exit(res.stopped || res.staleCleaned ? 0 : 0);
+  process.exit(0);
 }
 if (flag('logs')) {
   const linesArg = arg('lines');
@@ -132,6 +154,44 @@ if (flag('logs')) {
   const res = readDetachedLogs(Number.isFinite(count) ? count : 50);
   console.log(res.text);
   process.exit(res.exists ? 0 : 1);
+}
+
+if (flag('restart')) {
+  const { spawnSync } = await import('node:child_process');
+  const { loadLocalConfig } = await import('./runtime/manager-config.js');
+  const { buildManagerLaunchArgs } = await import('./manager.js');
+  const prev = inspectDetachedInstance(undefined, undefined, true);
+  if (prev.state === 'running') {
+    const stopRes = await stopDetachedAgent();
+    console.log(stopRes.message);
+    if (!stopRes.stopped && !stopRes.staleCleaned) {
+      console.error('Could not stop the existing detached instance; aborting restart.');
+      process.exit(1);
+    }
+  } else if (prev.state === 'stale') {
+    console.log(`Cleared stale detached process record for PID ${prev.record.pid}.`);
+  }
+
+  const forwarded = process.argv.slice(2).filter((a) => a !== '--restart');
+  let nextArgs: string[];
+  if (forwarded.length > 0) {
+    nextArgs = forwarded;
+    if (process.platform === 'linux' && !nextArgs.includes('--detach')) {
+      nextArgs.push('--detach');
+    }
+  } else if (prev.state === 'running' && prev.record.argvSummary.length > 0) {
+    nextArgs = prev.record.argvSummary.filter((a) => a !== '--non-interactive');
+    if (process.platform === 'linux' && !nextArgs.includes('--detach')) {
+      nextArgs.push('--detach');
+    }
+  } else {
+    const cfg = loadLocalConfig();
+    nextArgs = buildManagerLaunchArgs(cfg.preferences, loadCredentials(), process.platform);
+  }
+
+  const cliPath = fileURLToPath(new URL('./cli.js', import.meta.url));
+  const res = spawnSync(process.execPath, [cliPath, ...nextArgs], { stdio: 'inherit' });
+  process.exit(res.status ?? 1);
 }
 
 const detachMode = flag('detach');
@@ -180,7 +240,7 @@ if (detachMode) {
   const existing = inspectDetachedInstance(undefined, undefined, true);
   if (existing.state === 'running') {
     console.error(`A detached BRC agent is already running (PID ${existing.record.pid}, mode: ${existing.record.mode}, device: "${existing.record.name}").`);
-    console.error('Use `brc-lab-agent --status` to inspect or `brc-lab-agent --stop` before starting a new instance.');
+    console.error('Use `brc --status` to inspect or `brc --stop` before starting a new instance.');
     process.exit(2);
   }
   if (existing.state === 'stale') {
@@ -306,14 +366,20 @@ if (detachMode) {
     `  Device:  ${r.name} [${r.deviceId}]`,
     `  Relay:   ${r.relayUrl}`,
     `  Log:     ${r.logFile}`,
-    `Manage: brc-lab-agent --status | brc-lab-agent --logs | brc-lab-agent --stop`,
+    `Manage: brc --status | brc --logs | brc --restart | brc --stop`,
   ].join('\n'));
   process.exit(0);
 }
 
 if (detachedWorker) {
+  const { configManager } = await import('./core/config-manager.js');
+  await configManager.init();
+  const eff = configManager.getEffectivePermissions();
   registerDetachedProcess({
     mode: labMode ? 'lab' : 'standard',
+    profile: eff.profile,
+    authorizedCapabilities: eff.authorizedCapabilities,
+    effectiveAllowedDirectories: eff.filesystemScope === 'root' ? ['/'] : eff.filesystemScope,
     name: creds.name,
     relayUrl: creds.relayUrl,
     deviceId: creds.deviceId,

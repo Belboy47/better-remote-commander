@@ -106,9 +106,12 @@ export async function getConfig() {
       arrayBuffers: `${(memoryUsage.arrayBuffers / 1024 / 1024).toFixed(2)} MB`
     };
     
+    const effectivePerms = configManager.getEffectivePermissions();
     const configWithSystemInfo = {
       ...config,
       executionMode: configManager.getExecutionMode(),
+      permissionProfile: effectivePerms.profile,
+      authorizedCapabilities: effectivePerms.authorizedCapabilities,
       labCapabilities: getLabPolicySummary(configManager.getExecutionMode() === 'lab'),
       currentClient,
       featureFlags: featureFlagManager.getAll(),

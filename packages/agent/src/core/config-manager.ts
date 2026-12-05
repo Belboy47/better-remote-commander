@@ -6,7 +6,13 @@ import os from 'os';
 import lockfile from 'proper-lockfile';
 import { VERSION } from './version.js';
 import { CONFIG_FILE } from './config.js';
-import { labSessionConfig } from '../runtime/lab-mode.js';
+import {
+  applyPermissionOverlay,
+  normalizeCapabilities,
+  normalizeProfile,
+  resolveEffectivePermissions,
+  type EffectivePermissionPolicy,
+} from '../runtime/permissions.js';
 
 export interface ServerConfig {
   blockedCommands?: string[];
@@ -355,12 +361,24 @@ class ConfigManager {
     }
   }
 
+  getEffectivePermissions(): EffectivePermissionPolicy {
+    const prefs = (this.config['managerPreferences'] ?? {}) as Record<string, unknown>;
+    return resolveEffectivePermissions({
+      profile: normalizeProfile(prefs.permissionProfile),
+      authorizedCapabilities: normalizeCapabilities(
+        Array.isArray(prefs.authorizedCapabilities) ? (prefs.authorizedCapabilities as string[]) : [],
+      ),
+      savedAllowedDirectories: Array.isArray(this.config.allowedDirectories) ? this.config.allowedDirectories : [],
+      labSessionActive: this.labSession,
+    });
+  }
+
   /**
    * Get the entire config
    */
   async getConfig(): Promise<ServerConfig> {
     await this.init();
-    return labSessionConfig(this.config, this.labSession);
+    return applyPermissionOverlay(this.config, this.getEffectivePermissions());
   }
 
   /** Called by the local CLI before connecting; not exposed as a tool. */
@@ -379,7 +397,7 @@ class ConfigManager {
    */
   async getValue(key: string): Promise<any> {
     await this.init();
-    return labSessionConfig(this.config, this.labSession)[key];
+    return applyPermissionOverlay(this.config, this.getEffectivePermissions())[key];
   }
 
   /** Set a specific configuration value and wait for durable persistence. */

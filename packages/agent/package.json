@@ -1,12 +1,11 @@
 {
     "name":  "@belboy47/brc-agent",
-    "version":  "2.0.18",
-    "description":  "Better Remote Commander (BRC) device agent for AI-assisted engineering, remote operations, and authorized network administration.",
+    "version":  "3.0.0",
+    "description":  "Better Remote Commander (BRC) unified CLI and interactive manager for AI-assisted engineering, remote operations, and authorized network administration.",
     "license":  "MIT",
     "type":  "module",
     "bin":  {
-                "brc-lab-agent":  "dist/cli.js",
-                "brc-agent":  "dist/cli.js"
+                "brc":  "dist/cli.js"
             },
     "main":  "dist/index.js",
     "files":  [

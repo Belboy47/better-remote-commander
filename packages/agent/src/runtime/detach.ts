@@ -24,6 +24,9 @@ export interface DetachedAgentRecord {
   pid: number;
   procStartTicks?: string;
   mode: 'standard' | 'lab';
+  profile?: string;
+  authorizedCapabilities?: string[];
+  effectiveAllowedDirectories?: string[];
   name: string;
   relayUrl: string;
   deviceId: string;
@@ -154,6 +157,7 @@ export function isMatchingBrcProcess(record: DetachedAgentRecord, inspector: Pro
       const cliBase = path.basename(record.cliPath || 'cli.js').toLowerCase();
       const looksLikeBrc =
         lower.includes(DETACH_WORKER_FLAG) ||
+        /(?:^|[\\/\s])brc(?:\s|$)/.test(lower) ||
         lower.includes('brc-lab-agent') ||
         lower.includes('brc-agent') ||
         (lower.includes('node') && lower.includes(cliBase));
@@ -487,17 +491,41 @@ export function getDetachedStatus(
     };
   }
   const r = inspected.record;
+  const relayState = detectRelayStateFromLog(paths);
+  const profileLabel = r.profile
+    ? `${r.profile}${r.authorizedCapabilities?.length ? ` (${r.authorizedCapabilities.join(', ')})` : ''}`
+    : (r.mode === 'lab' ? 'lab-networking' : 'standard');
   const lines = [
-    `Status:  running`,
-    `PID:     ${r.pid}`,
-    `Mode:    ${r.mode === 'lab' ? 'LAB (temporary / scope + authorized networking)' : 'STANDARD'}`,
-    `Device:  ${r.name} [${r.deviceId}]`,
-    `Relay:   ${r.relayUrl}`,
-    `Version: ${r.version}`,
-    `Started: ${r.startedAt} (uptime ${formatUptime(r.startedAt)})`,
-    `Log:     ${r.logFile}`,
+    `Status:   running (detached)`,
+    `PID:      ${r.pid}`,
+    `Mode:     ${r.mode === 'lab' ? 'LAB (temporary / scope + authorized networking)' : 'STANDARD'}`,
+    `Profile:  ${profileLabel}`,
+    `Relay:    ${r.relayUrl} (${relayState})`,
+    `Device:   ${r.name} [${r.deviceId}]`,
+    `Version:  ${r.version}`,
+    `Started:  ${r.startedAt} (uptime ${formatUptime(r.startedAt)})`,
+    `Log:      ${r.logFile}`,
   ];
   return { running: true, staleCleaned: false, record: r, message: lines.join('\n') };
+}
+
+/** Infer observable relay connection state from the tail of the detached agent log. */
+export function detectRelayStateFromLog(paths: DetachPaths = getDetachPaths()): string {
+  try {
+    if (!fs.existsSync(paths.logFile)) return 'unknown';
+    const raw = fs.readFileSync(paths.logFile, 'utf8');
+    const lines = raw.split(/\r?\n/).slice(-60).reverse();
+    for (const line of lines) {
+      const l = line.toLowerCase();
+      if (l.includes('connected') && !l.includes('disconnected') && !l.includes('reconnecting')) return 'connected';
+      if (l.includes('reconnect')) return 'reconnecting';
+      if (l.includes('unauthorized') || l.includes('re-pairing')) return 'auth required';
+      if (l.includes('disconnected') || l.includes('closed') || l.includes('error')) return 'disconnected';
+    }
+    return 'starting';
+  } catch {
+    return 'unknown';
+  }
 }
 
 export async function stopDetachedAgent(
