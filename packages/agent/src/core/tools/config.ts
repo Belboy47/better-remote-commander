@@ -1,4 +1,5 @@
 import { configManager, ServerConfig } from '../config-manager.js';
+import { getLabPolicySummary } from '../../runtime/lab-mode.js';
 import { SetConfigValueArgsSchema } from './schemas.js';
 import { getSystemInfo } from '../utils/system-info.js';
 import { currentClient } from '../../context.js';
@@ -107,6 +108,8 @@ export async function getConfig() {
     
     const configWithSystemInfo = {
       ...config,
+      executionMode: configManager.getExecutionMode(),
+      labCapabilities: getLabPolicySummary(configManager.getExecutionMode() === 'lab'),
       currentClient,
       featureFlags: featureFlagManager.getAll(),
       systemInfo: {
@@ -134,7 +137,7 @@ export async function getConfig() {
             key,
             value,
             valueType: definition.valueType,
-            editable: true,
+            editable: key !== 'blockedCommands' && key !== 'allowedDirectories',
           };
         }),
       },
@@ -180,6 +183,23 @@ export async function setConfigValue(args: unknown) {
       };
     }
 
+    if (parsed.data.key === 'blockedCommands') {
+      return {
+        content: [{
+          type: 'text',
+          text: 'Modifying blockedCommands remotely is not permitted. Update blockedCommands locally in config.json on the host.',
+        }],
+        isError: true,
+      };
+    }
+
+    if (parsed.data.key === 'allowedDirectories') {
+      const msg = configManager.getExecutionMode() === 'lab'
+        ? 'Lab filesystem scope is fixed for this session. Stop the agent to change its saved directory policy locally.'
+        : 'Modifying allowedDirectories remotely is not permitted. Use local CLI --allow-dir or edit config.json on the host.';
+      return { content: [{ type: 'text', text: msg }], isError: true };
+    }
+
     try {
       const fieldDefinition = CONFIG_FIELD_DEFINITIONS[parsed.data.key];
       // Parse string values that should be arrays or objects
@@ -197,7 +217,7 @@ export async function setConfigValue(args: unknown) {
       }
 
       // Special handling for known array configuration keys
-      if (fieldDefinition.valueType === 'array' && !Array.isArray(valueToStore)) {
+      if ((fieldDefinition.valueType as string) === 'array' && !Array.isArray(valueToStore)) {
         if (typeof valueToStore === 'string') {
           const originalString = valueToStore;
           try {

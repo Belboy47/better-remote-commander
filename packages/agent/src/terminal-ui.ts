@@ -8,6 +8,7 @@ export interface AgentTerminal {
   version: string;
   coreVersion: string;
   tools: number;
+  mode?: 'standard' | 'lab';
 }
 const plain = (s: string, max = 100) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, max);
 const c = (value: string, code: string, color: boolean) => color ? '\x1b[' + code + 'm' + value + '\x1b[0m' : value;
@@ -28,6 +29,7 @@ export function consoleBanner(a: AgentTerminal, width = process.stdout.columns |
     row(' Relay     ' + endpoint),
     row(' Runtime   v' + a.version + '  |  Core ' + a.coreVersion + '  |  ' + a.tools + ' tools'),
     row(' Session   ' + plain(a.deviceId, 9) + '...  |  live-only diagnostics'),
+    row(' Mode      ' + (a.mode === 'lab' ? 'LAB (temporary / scope + authorized networking)' : 'STANDARD')),
     '+' + rule + '+',
   ];
   if (color) {
@@ -56,6 +58,7 @@ export function connectionPanel(
   return '\n  STATUS  ' + state
     + '\n  Device   ' + plain(a.name, 64)
     + '\n  Relay    ' + plain(a.relay, 120)
+    + '\n  Mode     ' + (a.mode === 'lab' ? 'LAB (temporary / scope + authorized networking)' : 'STANDARD')
     + '\n  Running  ' + status.inFlight + ' tool call(s)'
     + '\n  Storage  Only bounded in-memory activity, no saved transcripts\n';
 }

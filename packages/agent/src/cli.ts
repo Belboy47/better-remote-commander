@@ -10,6 +10,7 @@
  *   brc-agent --relay <url> --token <t> --device-id <id>   (dev: skip pairing, pre-issued token)
  *   brc-agent --install-service | --uninstall-service       run as a background service (saved credentials)
  *   brc-agent --no-plugins             run without plugin set-up (no default plugin installs this run)
+ *   brc-agent --lab-mode               foreground root Linux lab session (temporary filesystem scope; existing command policy remains)
  *
  * Plugins (each prints a result and exits):
  *   brc-agent --list-plugins
@@ -22,6 +23,7 @@
  * Env: BRC_RELAY, BRC_NAME, BRC_TOKEN, BRC_DEVICE_ID, BRC_HOME, BRC_DEBUG, BRC_PLUGINS=none (same as --no-plugins)
  */
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { applyLegacyEnv } from 'brc-shared';
 applyLegacyEnv();
 import { WsClient } from './transport/ws-client.js';
@@ -33,8 +35,21 @@ import { activity } from './runtime/activity.js';
 import { listenForTerminalShortcuts } from './terminal-shortcuts.js';
 import { createTerminalPrompts, resolveStartupConnection, shouldPromptForConnection, type ConnectionOptions } from './terminal-setup.js';
 import { consoleBanner, controlHint, connectionPanel, recentActivity, type AgentTerminal } from './terminal-ui.js';
+import {
+  DETACH_NONCE_ENV,
+  DETACH_WORKER_FLAG,
+  consumeDetachHandoff,
+  getDetachedStatus,
+  inspectDetachedInstance,
+  launchDetachedAgent,
+  readDetachedLogs,
+  registerDetachedProcess,
+  removeStateFileIfUnownedOrMatching,
+  stopDetachedAgent,
+  validateDetachLaunch,
+} from './runtime/detach.js';
 
-const AGENT_VERSION = '2.0.17';
+const AGENT_VERSION = '2.0.18';
 
 function arg(name: string, env?: string, def?: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -51,21 +66,126 @@ const log = (level: 'info' | 'warn' | 'error' | 'debug', msg: string) => activit
 
 if (flag('help')) {
   console.log([
-    'brc-agent [options]',
-    '  (no options)           first run asks for the relay URL; a saved connection auto-connects after 4 s (Enter = now, M = settings)',
-    '  --relay <base-url>     scripted pairing (no menu); --name <name>, --no-browser',
-    '  --token <t> --device-id <id>   skip pairing with a pre-issued token (needs --relay)',
-    '  --setup                open the connection settings menu',
-    '  --forget-relay|--logout   forget the saved relay URL and local pairing, then exit',
-    '  --non-interactive      never prompt or wait; use saved credentials or --relay',
-    '  --allow-dir <path>     restrict tools to a directory (repeatable)',
-    '  --compact | --verbose | --debug   console detail',
-    '  --install-service [--service-log] | --uninstall-service   run in the background (--service-log keeps an agent.log)',
-    '  --list-plugins | --add-plugin <id> | --remove-plugin <id> | --enable-plugin <id> | --disable-plugin <id> | --update-plugins | --no-plugins',
-    'While running in a terminal: M settings, S status, L recent activity, V compact/verbose, ? help, Ctrl+C stop.',
-    'Diagnostics are live-only: no tool history or activity log is written to disk.',
+    'brc-lab-agent [options]   (alias: brc-agent)',
+    '',
+    'Connection & enrollment:',
+    '  (no options)                   interactive setup or auto-connect to saved relay after 4 s',
+    '  --relay <base-url>             relay base URL (e.g. https://relay.example.com)',
+    '  --name <name>                  device name shown in connected clients (default: hostname)',
+    '  --no-browser                   print pairing URL instead of opening a browser',
+    '  --token <t> --device-id <id>   skip pairing with a pre-issued token (requires --relay)',
+    '  --setup                        open the connection settings menu',
+    '  --forget-relay | --logout      forget saved relay URL and local pairing, then exit',
+    '  --non-interactive              never prompt or wait; use saved credentials or --relay',
+    '',
+    'Permissions & laboratory mode:',
+    '  --allow-dir <path>             restrict file tools to a directory (repeatable; persisted)',
+    '  --lab-mode                     Linux root lab session: temporary / scope + authorized',
+    '                                 networking/firewall tools (iptables/ip6tables/nft/ufw/',
+    '                                 firewall-cmd/ip/tc/wg/diagnostics); unrelated blocklist',
+    '                                 protections remain active; never persisted to config.json',
+    '',
+    'Detached execution & lifecycle (Linux):',
+    '  --detach                       complete local authorization/pairing, then detach so the',
+    '                                 agent survives SSH disconnect (does not enable boot startup)',
+    '  --status                       show status of the detached BRC agent instance',
+    '  --stop                         gracefully stop the detached BRC agent instance',
+    '  --logs [--lines <N>]           show the last N lines (default 50) of detached agent logs',
+    '',
+    'Background service, plugins & diagnostics:',
+    '  --install-service [--service-log] | --uninstall-service   OS login service management',
+    '  --no-plugins                   run without default plugin installs this session',
+    '  --list-plugins | --add-plugin <id> | --remove-plugin <id> | --enable-plugin <id> | --disable-plugin <id> | --update-plugins',
+    '  --compact | --verbose | --debug   console verbosity',
+    '',
+    'Examples:',
+    '  brc-lab-agent --relay https://relay.example.com --name server-01 --no-browser --no-plugins',
+    '  sudo brc-lab-agent --relay https://relay.example.com --name lab-01 --lab-mode --detach --no-browser --no-plugins',
+    '  brc-lab-agent --status',
+    '  brc-lab-agent --logs --lines 100',
+    '  brc-lab-agent --stop',
+    '',
+    'Limitations:',
+    '  --detach is Linux-only and requires local interactive authorization before detaching.',
+    '  --lab-mode requires Linux root and cannot be combined with --allow-dir or --install-service.',
+    'While running in a foreground terminal: M settings, S status, L recent activity, V compact/verbose, ? help, Ctrl+C stop.',
   ].join('\n'));
   process.exit(0);
+}
+
+// Detached lifecycle management commands (read-only status/logs or graceful stop).
+if (flag('status')) {
+  const res = getDetachedStatus();
+  console.log(res.message);
+  process.exit(res.running ? 0 : 1);
+}
+if (flag('stop')) {
+  const res = await stopDetachedAgent();
+  console.log(res.message);
+  process.exit(res.stopped || res.staleCleaned ? 0 : 0);
+}
+if (flag('logs')) {
+  const linesArg = arg('lines');
+  const logsIdx = process.argv.indexOf('--logs');
+  const positional = logsIdx >= 0 && process.argv[logsIdx + 1] && /^\d+$/.test(process.argv[logsIdx + 1]) ? process.argv[logsIdx + 1] : undefined;
+  const count = Number(linesArg ?? positional ?? 50);
+  const res = readDetachedLogs(Number.isFinite(count) ? count : 50);
+  console.log(res.text);
+  process.exit(res.exists ? 0 : 1);
+}
+
+const detachMode = flag('detach');
+const detachedWorker = process.argv.includes(DETACH_WORKER_FLAG);
+const labMode = flag('lab-mode');
+
+if (detachMode) {
+  try {
+    validateDetachLaunch(process.argv.slice(2), process.platform);
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
+    process.exit(2);
+  }
+}
+
+if (detachedWorker) {
+  const nonce = process.env[DETACH_NONCE_ENV];
+  delete process.env[DETACH_NONCE_ENV];
+  try {
+    consumeDetachHandoff(labMode ? 'lab' : 'standard', nonce);
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
+    process.exit(2);
+  }
+  // Ignore SIGHUP so SSH session disconnect does not terminate the detached worker.
+  process.on('SIGHUP', () => {});
+}
+
+if (labMode) {
+  const { validateLabLaunch } = await import('./runtime/lab-mode.js');
+  try {
+    validateLabLaunch(
+      process.argv.slice(2),
+      process.platform,
+      process.getuid?.(),
+      !!process.stdin.isTTY && !!process.stdout.isTTY,
+      { detachedWorker },
+    );
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
+    process.exit(2);
+  }
+}
+
+if (detachMode) {
+  const existing = inspectDetachedInstance(undefined, undefined, true);
+  if (existing.state === 'running') {
+    console.error(`A detached BRC agent is already running (PID ${existing.record.pid}, mode: ${existing.record.mode}, device: "${existing.record.name}").`);
+    console.error('Use `brc-lab-agent --status` to inspect or `brc-lab-agent --stop` before starting a new instance.');
+    process.exit(2);
+  }
+  if (existing.state === 'stale') {
+    console.log(`Cleared stale detached process record for PID ${existing.record.pid}.`);
+  }
 }
 
 if (flag('logout') || flag('forget-relay')) {
@@ -105,7 +225,11 @@ if (flag('install-service') || flag('uninstall-service')) {
 
 // --allow-dir <path> (repeatable): restrict tools to these directories (agent-side policy, persisted in config)
 const allowDirs = process.argv.flatMap((a, i, all) => (a === '--allow-dir' && all[i + 1] ? [all[i + 1]] : []));
-if (allowDirs.length) {
+if (labMode) {
+  const { configManager } = await import('./core/config-manager.js');
+  configManager.enableLabSession();
+  console.log('LAB MODE: temporary Linux / scope + authorized networking/firewall commands; unrelated blocklist rules and relay authentication remain active.');
+} else if (allowDirs.length) {
   const { configManager } = await import('./core/config-manager.js');
   await configManager.setValue('allowedDirectories', allowDirs);
   console.log(`allowedDirectories set to: ${allowDirs.join(', ')}`);
@@ -154,12 +278,57 @@ if (!creds) {
   process.exit(startupExitCode);
 }
 
+if (detachMode) {
+  const cliPath = fileURLToPath(new URL('./cli.js', import.meta.url));
+  const manualToken = creds.pairedAt === 'manual' ? creds.deviceToken : undefined;
+  const launched = await launchDetachedAgent({
+    cliPath,
+    originalArgv: process.argv.slice(2),
+    relayUrl: creds.relayUrl,
+    name: creds.name,
+    deviceId: creds.deviceId,
+    labMode,
+    manualToken,
+  });
+  await activity.close();
+  if (!launched.ok || !launched.record) {
+    console.error(`Failed to start detached agent: ${launched.error ?? 'Unknown error'}`);
+    if (launched.logTail) {
+      console.error('\nRecent log output:\n' + launched.logTail);
+    }
+    process.exit(1);
+  }
+  const r = launched.record;
+  console.log([
+    `Detached BRC agent started.`,
+    `  PID:     ${r.pid}`,
+    `  Mode:    ${r.mode === 'lab' ? 'LAB (temporary / scope + authorized networking)' : 'STANDARD'}`,
+    `  Device:  ${r.name} [${r.deviceId}]`,
+    `  Relay:   ${r.relayUrl}`,
+    `  Log:     ${r.logFile}`,
+    `Manage: brc-lab-agent --status | brc-lab-agent --logs | brc-lab-agent --stop`,
+  ].join('\n'));
+  process.exit(0);
+}
+
+if (detachedWorker) {
+  registerDetachedProcess({
+    mode: labMode ? 'lab' : 'standard',
+    name: creds.name,
+    relayUrl: creds.relayUrl,
+    deviceId: creds.deviceId,
+    version: AGENT_VERSION,
+    cliPath: fileURLToPath(new URL('./cli.js', import.meta.url)),
+    argvSummary: process.argv.slice(2).filter((a) => a !== DETACH_WORKER_FLAG && a !== '--token'),
+  });
+}
+
 const { registerInstaller } = await import('./plugins/installer.js');
 registerInstaller();
 const pluginsOff = flag('no-plugins') || (process.env.BRC_PLUGINS ?? '').toLowerCase() === 'none';
 setCurrentClient({ name: 'brc-agent', version: AGENT_VERSION });
 const tools = listTools();
-const terminalInfo: AgentTerminal = { name: creds.name, relay: creds.relayUrl, deviceId: creds.deviceId, version: AGENT_VERSION, coreVersion: CORE_VERSION, tools: tools.length };
+const terminalInfo: AgentTerminal = { name: creds.name, relay: creds.relayUrl, deviceId: creds.deviceId, version: AGENT_VERSION, coreVersion: CORE_VERSION, tools: tools.length, mode: labMode ? 'lab' : 'standard' };
 const visualConsole = !!process.stdout.isTTY && !connection.nonInteractive;
 console.log(visualConsole ? consoleBanner(terminalInfo) : `brc-agent ${AGENT_VERSION} (core ${CORE_VERSION}) - ${tools.length} tools - "${creds.name}" [${creds.deviceId}] -> ${creds.relayUrl}`);
 
@@ -283,7 +452,10 @@ function shutdown(reason: string): void {
   import('./runtime/resource-limits.js').then(({ stopResourceMaintenance }) => stopResourceMaintenance()).catch(() => {});
   import('./runtime/worker-coordination.js').then(({ workerCoordinator }) => workerCoordinator.clear()).catch(() => {});
   // Persist debounced background config writes (usage stats) and stop plugin processes, bounded wait.
-  const exit = () => process.exit(0);
+  const exit = () => {
+    if (detachedWorker) removeStateFileIfUnownedOrMatching(undefined, process.pid);
+    process.exit(0);
+  };
   const timer = setTimeout(exit, 2500);
   Promise.allSettled([
     import('./core/config-manager.js').then(({ configManager }) => configManager.flush()),

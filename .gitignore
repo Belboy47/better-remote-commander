@@ -7,3 +7,7 @@ data/
 dist-pack/
 /tools/
 *.cpuprofile
+*.tgz
+release-lab-*/
+packages/agent/dist-lab/
+packages/agent/*.tar.gz

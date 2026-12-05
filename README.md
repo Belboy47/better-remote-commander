@@ -1,225 +1,210 @@
-# Better Remote Commander
+# Better Remote Commander (BRC)
 
-Self-hosted remote control of your own computers from **Claude** and **ChatGPT**.
-Files, terminal and processes on any machine you pair — through a relay **you** host, on **your** domain.
+**Better Remote Commander (BRC)** is a focused remote-execution and infrastructure-management agent and MCP relay designed for AI-assisted engineering, systems administration, network experimentation, and remote software development.
 
-```
-Claude / ChatGPT  ──HTTPS (OAuth 2.0)──▶  relay (your server or PC)  ──outbound WebSocket──▶  agent on your machine
-```
+- **Public repository**: [https://github.com/Belboy47/better-remote-commander](https://github.com/Belboy47/better-remote-commander)
+- **npm package**: [`@belboy47/brc-agent`](https://www.npmjs.com/package/@belboy47/brc-agent)
+- **Executables**: `brc-lab-agent` (primary, preserved for backward compatibility) and `brc-agent` (general alias)
+- **Runtime**: Node.js `>=22.13` (Node.js 24 LTS recommended)
 
-- **Claude**: add the relay as a custom connector (remote MCP). Works in claude.ai web, desktop and mobile.
-- **ChatGPT**: add the relay as a remote MCP connector.
-- **Your infrastructure**: run the relay on a VPS, or on your PC behind a Cloudflare Tunnel / ngrok. SQLite, one container, no third-party service.
-- **Many machines**: pair Windows, macOS, Linux boxes and containers to one relay; agents only connect outbound.
-- **Control**: browser dashboard to pair, pause, rename and remove devices, manage OAuth clients and see an audit log.
+---
 
-## Features
+## Overview
 
-- **Remote MCP relay** with OAuth 2.0 (dynamic client registration, PKCE) and API keys, for Claude and ChatGPT.
-- **Device pairing**: the agent shows a code, you approve it in the browser. Device tokens are stored hashed.
-- **Multi-device**: every tool takes an optional `deviceId`. With one device online it is picked automatically.
-- **Outbound-only agents**: no open ports on your machines. Automatic reconnect, heartbeat and re-pairing.
-- **Admin dashboard** (`/admin`): rename, pause, resume and delete devices, view the audit log and stats.
-  `/auth/clients` manages OAuth clients and `/auth/apikeys` manages API keys.
-- **Audit log** of every tool call, and per-device pause switch.
-- **Encrypted file transfer** between devices (see below).
-- **One-shot commands** (`run_command`): run a command and get exit code, stdout and stderr in a single call,
-  with timeout and process-tree kill.
-- **Multi-edit**: `edit_block` applies several find/replace edits to a file in one call, all-or-nothing.
-- **Blocking search**: `start_search` with `wait: true` returns all results in one call (grep-style).
-- **Ranged multi-file reads**: `read_multiple_files` accepts per-file line ranges.
-- **Workers** (`run_parallel`, `spawn_job`, `wait_jobs`): the AI splits work into pieces that run in parallel
-  on the device as background jobs, then collects the results. No extra model or API key needed.
-- **Safe delete** (`delete_file`) and **git helpers** (`git_status`, `git_diff`, `git_log`).
-- **Fast agent**: heavy document libraries (Excel, PDF, DOCX) load on demand, system info is cached,
-  telemetry work is skipped when disabled and usage stats are saved in batches. Startup is ~3x faster with
-  ~70% less memory, and per-call overhead dropped from ~160 ms to a few ms.
-- **Fast commands and reads**: simple commands skip the slow shell start-up. On Windows, a plain
-  `program args` command for a real `.exe`/`.cmd` runs through `cmd.exe` instead of PowerShell (~200 ms -> ~50 ms).
-  On macOS and Linux, the bash/zsh login environment is captured once and reused instead of reloading your
-  profile for every command. Anything that needs the shell itself (pipes, variables, aliases, cmdlets, profile
-  functions) still runs in your shell as before; `BRC_FAST_EXEC=0` turns this off. `read_file` finds lines by
-  scanning bytes, so reads deep into large files are fast and exact, and blocking search returns as soon as
-  ripgrep finishes. `edit_block`'s fuzzy fallback runs inline for small files and in a reused worker for large
-  ones, and `list_directory` reads subdirectories concurrently.
-- **OS service install** (`--install-service`) so the agent starts at login.
-- **Security**: login rate limiting, signed session cookies, security headers, blocked-command list and
-  `allowedDirectories` on the agent. See `SECURITY.md`.
-- **Deployment**: Docker Compose profiles for Caddy (auto-TLS), Cloudflare Tunnel, ngrok or localhost.
-- **Android agent** (branch `feat/android-agent`): native Kotlin agent that exposes Android-specific tools
-  (accessibility automation, screenshots, notifications, contacts, SMS, location, camera/mic capture, screen
-  recording, app install, automation jobs, Shizuku/Device Owner modes). See [docs/android-agent.md](docs/android-agent.md).
+Modern AI coding assistants and engineering agents need a reliable, auditable way to inspect, configure, test, and maintain remote Linux and Windows machines without requiring inbound firewall holes, ad-hoc SSH wrappers, or vendor-locked plugins.
 
-## Tools available to the AI
+BRC solves this with a lightweight, outbound-only device agent (`@belboy47/brc-agent`) paired to an operator-controlled MCP relay. Each managed machine initiates an authenticated outbound WebSocket connection to the relay and exposes structured file, process, terminal, git, code-navigation, and diagnostic tools under local operator policy.
 
-The relay adds `list_devices`, `search_mcp_registry` and `request_plugin_install`. The agent provides 42 tools,
-derived from Desktop Commander plus BRC additions, and any number of plugin tools (see Plugins below).
+BRC is intentionally kept as a **focused execution component** rather than a monolithic AI orchestration platform. It remains interoperable across independently replaceable AI providers, MCP clients, and external orchestration systems without mandatory dependencies on any specific AI platform.
 
-| Category | Tools |
-| --- | --- |
-| Devices | `list_devices` |
-| Plugins | `list_plugin_tools`, `call_plugin_tool` (agent); `search_mcp_registry`, `request_plugin_install` (relay) |
-| Code structure | `ast_search`, `ast_rewrite` (ast-grep) |
-| Config | `get_config`, `set_config_value` |
-| Files | `read_file`, `read_multiple_files`, `write_file`, `create_directory`, `list_directory`, `move_file`, `delete_file`, `get_file_info` |
-| Editing | `edit_block` (single or multi-edit), `write_pdf` |
-| Search | `start_search` (streaming or `wait=true` blocking), `get_more_search_results`, `stop_search`, `list_searches` |
-| Commands | `run_command` (one-shot: exit code + stdout/stderr) |
-| Processes | `start_process`, `read_process_output`, `interact_with_process`, `force_terminate`, `list_sessions`, `list_processes`, `kill_process` |
-| Git | `git_status`, `git_diff`, `git_log` |
-| Workers | `run_parallel`, `spawn_job`, `wait_jobs`, `get_job`, `list_jobs`, `cancel_job` |
-| File transfer | `prepare_file_transfer`, `send_file_transfer`, `receive_file_transfer` |
-| Diagnostics | `get_usage_stats`, `get_recent_tool_calls` |
+## Vision
 
-Note: `write_pdf` downloads Chrome on first use.
+BRC is evolving to support:
 
-### Fewer round trips
+- **AI-assisted Linux and Windows administration**: structured inspection, configuration, diagnostics, and maintenance across heterogeneous hosts.
+- **Controlled network engineering and experimentation**: repeatable firewall, routing, traffic-control, namespace, and tunnel experiments on authorized hosts.
+- **Reproducible scientific and performance experiments**: deterministic command execution and remote instrumentation without manual terminal babysitting.
+- **Remote software development and testing**: editing, building, and running verification suites directly on target machines.
+- **Composable agent interoperability**: clean MCP boundaries so any compatible AI assistant, coding agent, or external orchestration/knowledge-management system can delegate authorized tasks to BRC.
+- **Human-controlled authorization and accountable execution**: elevated capabilities remain local operator opt-ins, never silently enabled by a remote caller.
 
-These cut the number of calls the AI needs for common work (each call crosses the relay):
+### Implemented vs. Future Objectives
 
-- **`run_command`**: run a non-interactive command and get exit code, stdout and stderr in one call.
-  stdin is closed so prompts fail fast; on timeout (default 60s, max 110s) the process tree is killed;
-  output is capped, keeping the beginning and end. Use `start_process` only for REPLs and servers.
-- **`edit_block` multi-edit**: pass `edits: [{old_string, new_string, expected_replacements?}, ...]`.
-  Edits apply in order; for text files it is all-or-nothing (nothing is written if any edit fails).
-- **`start_search` with `wait: true`**: blocks until done and returns grep-style results
-  (stops at `maxResults`, default 200, or `timeout_ms`, default 30s).
-- **`read_multiple_files` ranges**: `files: [{path, offset, length}]` alongside `paths`.
-- **`delete_file`**: deletes a file or directory (`recursive: true` for non-empty). Refuses filesystem
-  roots, the home directory and allowed roots.
-- **`git_status` / `git_diff` / `git_log`**: compact git output with size caps.
+| Area | Implemented in v2.0.18 | Future Objectives |
+|---|---|---|
+| Remote execution & file/code tools | Outbound WebSocket agent, MCP tool dispatch, bounded scheduling, Windows & Linux support | Fine-grained per-tool approval policies and structured audit exports |
+| Laboratory networking (`--lab-mode`) | Local root opt-in granting temporary `/` scope and scoped Linux firewall/networking commands (`iptables`, `ip6tables`, `nft`, `ufw`, `firewall-cmd`, `ip`, `tc`, `wg`, diagnostics) | Scoped capability profiles (e.g., read-only diagnostics vs. full network-lab profiles) |
+| Detached execution (`--detach`) | Linux session detachment surviving SSH disconnect + `--status`, `--stop`, `--logs` | Multi-instance named profiles and optional structured JSON status output |
+| Interoperability | Provider-agnostic MCP relay protocol (`brc-shared` v2.0.17 compatible) | Formalized external orchestrator integration guides and telemetry-free audit hooks |
 
-All path arguments respect `allowedDirectories`, and commands respect `blockedCommands`.
+## Architecture
 
-### Workers: parallel and background jobs
-
-The AI in your chat (Claude, ChatGPT, ...) stays the only one that thinks. It splits a task into pieces and
-hands them to workers on the device, which run in parallel and report back. This works through the plain MCP
-connector: no API key, no second model.
-
-```
-AI plans the task
-  -> run_parallel / spawn_job x N    (workers run at the same time, on one or many devices)
-  -> wait_jobs                       (collects each worker's result; call again until all are done)
-  -> AI reads the results, decides the next step
+```mermaid
+flowchart LR
+    AI["AI Assistants & Coding Agents"] -->|"MCP (HTTPS / OAuth)"| Relay["BRC Relay"]
+    Orch["External Orchestration & Knowledge Systems"] -.->|"Optional MCP / Workflow Integration"| Relay
+    Relay <-->|"Outbound Authenticated WebSocket"| Agent1["BRC Agent (Linux Server / Lab Host)"]
+    Relay <-->|"Outbound Authenticated WebSocket"| Agent2["BRC Agent (Windows Workstation)"]
+    Agent1 -->|"Local Policy + OS Permissions"| Host1["Managed Linux Host"]
+    Agent2 -->|"Local Policy + OS Permissions"| Host2["Managed Windows Host"]
 ```
 
-- **`run_parallel`**: several tool calls and/or commands at once, all results in one call, in input order.
-  Items: `{tool, args}` (any BRC tool) or `{command, cwd?, timeout_ms?}`. Calls still running after
-  `timeout_ms` (default 90s, max 100s) keep going as background jobs (`wait_jobs({group})`).
-- **`spawn_job`**: start a background job and get its id immediately. A job is one `command` or a list of
-  `steps` run in order (e.g. `edit_block` -> build -> test); a failed step stops the job unless
-  `continue_on_error`. Jobs are not limited by the 2-minute call timeout (default 30 min, max 6 h).
-  Up to 4 jobs run at once (`BRC_MAX_JOBS`), the rest are queued. Use `group` to handle related jobs together.
-- **`wait_jobs`**: wait up to 100s for jobs (`ids`, `group`, or everything pending). `mode: "any"` returns as
-  soon as one more finishes. Each finished job's output is shown once.
-- **`get_job`** (full output), **`list_jobs`**, **`cancel_job`** (kills the process tree).
+- **AI assistants and coding agents** connect to the BRC relay over standard MCP and select which paired device to target.
+- **BRC relay** authenticates clients and devices, routes tool calls and cancellations, and manages pairing approval without requiring inbound ports on managed machines.
+- **Remote BRC agents (`@belboy47/brc-agent`)** run on each managed host, enforce local filesystem and command policies (`config.json` + runtime mode overlays), and execute authorized tool calls.
+- **Managed machines** retain their native operating-system user/group permissions, firewall state, and local configuration.
+- **External orchestration and knowledge-management systems** can coordinate tasks above the relay without coupling into the agent runtime.
 
-Job steps go through the normal tool dispatcher, so `allowedDirectories` and `blockedCommands` apply. Finished
-jobs are saved to `$BRC_HOME/jobs/` and are still listed after an agent restart.
+## Installation
 
-### Encrypted file transfer
+### Fresh Linux Server (Ubuntu / Debian) with Node.js 24 LTS
 
-Move a file from one paired device to another without routing it through the relay. The encrypted blob is hosted temporarily on tmpfiles.org:
+1. **Install Node.js 24 LTS via NodeSource** and verify that APT selects the NodeSource repository candidate (not an older distro package):
 
-1. `prepare_file_transfer` on the destination. Returns a `receiveId` and `recipientPublicKey`.
-2. `send_file_transfer` on the source with that public key. The file is encrypted and uploaded;
-   it returns a `transferToken` holding the download URL and a wrapped key (never the raw AES key).
-3. `receive_file_transfer` on the destination with the `receiveId` and `transferToken`.
-   It downloads, authenticates, decrypts and saves the file.
-
-### Plugins: extra MCP servers on your devices
-
-The agent can run other MCP servers on the device and pass their tools to your AI through two tools,
-`list_plugin_tools` and `call_plugin_tool`, so the tool list stays small. Plugins start the first time they are used.
-
-**Installed automatically on first start** (in the background, once; later starts only check files on disk):
-
-| Plugin | What the AI gets | Default |
-| --- | --- | --- |
-| `playwright` ([Playwright MCP](https://github.com/microsoft/playwright-mcp)) | Control a real browser (uses your Chrome/Edge if installed) | on |
-| `computer-use` ([computer-use-mcp](https://github.com/domdomegg/computer-use-mcp)) | Screenshots, mouse and keyboard | on for Windows and Linux (skipped without a display), **off on macOS** |
-| `ast-grep` | Powers `ast_search` / `ast_rewrite` | on |
-| `rtk` ([rtk](https://github.com/rtk-ai/rtk), open-source `rtk-oss` build) | Shorter command output in `run_command` (`raw=true` for full output) | on |
-| `serena` ([Serena](https://github.com/oraios/serena), GPL-3.0) | Go to definition, find references, symbol edits | on, needs Python |
-| `markitdown` ([MarkItDown MCP](https://github.com/microsoft/markitdown)) | PDF, Word, Excel, PowerPoint to Markdown | on, needs Python |
-
-Everything goes into `~/.brc` (`$BRC_HOME`): no Docker, no admin rights, no PATH changes. Versions are pinned and
-downloaded programs are checked against a sha256. For the Python plugins the agent uses your Python 3.10+ if it has
-one, otherwise it downloads [uv](https://github.com/astral-sh/uv) and a private Python into `~/.brc`. Only if both
-fail does it ask you to install Python (the python.org installer is downloaded but never run for you; on Linux it
-shows the package-manager command). On macOS, `computer-use` also needs Screen Recording and Accessibility permission.
-
-**Marketplace**: `/admin/marketplace` searches the official [MCP Registry](https://registry.modelcontextprotocol.io)
-and installs npm, PyPI or hosted (https) servers on the devices you pick; Docker-only servers are not supported.
-A Custom form adds any npm package, PyPI package, command or URL. API keys you enter go straight to the device
-(stored in `~/.brc/plugins.json`, mode 0600) and are never stored on the relay. The AI can search the registry and
-*request* an install with `request_plugin_install`, but nothing is installed until you approve it in `/admin`.
-Plugins run with your user account's permissions; BRC's `allowedDirectories` do not apply inside a plugin.
-
-**Agent flags**: `--list-plugins`, `--add-plugin <id>` (or `--add-plugin <id> --npm pkg@1.2.3 | --pypi pkg==1.2.3 |
---command "cmd args" | --url https://... [--env KEY=VALUE]`), `--remove-plugin <id>`, `--enable-plugin <id>`,
-`--disable-plugin <id>`, `--update-plugins`, `--no-plugins` (or `BRC_PLUGINS=none`). Set
-`BRC_PLUGIN_REMOTE_ADMIN=0` on a device to refuse plugin changes from the relay.
-
-## Install
-
-### 1. Relay (once, on a server or your PC)
-
-**Docker (recommended)**
 ```bash
-git clone https://github.com/shahidx0x/better-remote-commander.git && cd better-remote-commander
-cp .env.example .env        # set PUBLIC_URL, BRC_ADMIN_PASSWORD, BRC_SESSION_SECRET
-docker compose --profile cloud up -d                            # VPS with your domain (Caddy, auto-TLS)
-docker compose --profile tunnel --profile cloudflare up -d      # your PC via Cloudflare Tunnel
-docker compose --profile tunnel --profile ngrok up -d           # your PC via a static ngrok domain
-docker compose --profile local up -d                            # localhost only (testing)
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl gnupg
+
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+
+# Verify APT selects the NodeSource Node.js 24 candidate before installing
+apt-cache policy nodejs
+
+sudo apt-get install -y nodejs
 ```
-Images are published to `ghcr.io/shahidx0x/better-remote-commander/relay` and `/agent`.
 
-**Without Docker**
-```ash
-npm i -g brc-relay
-PUBLIC_URL=https://rdp.example.com BRC_ADMIN_PASSWORD=... BRC_SESSION_SECRET=... brc-relay
-```
-Put it behind any HTTPS reverse proxy (Caddy, nginx, Cloudflare Tunnel) that forwards WebSockets, and set `TRUST_PROXY=true`.
+Confirm that `apt-cache policy nodejs` shows a `24.x` candidate from `https://deb.nodesource.com/node_24.x` before continuing.
 
-### 2. Agent (on every machine you want to control)
+2. **Verify Node.js and npm versions** (minimum Node.js `22.13`, recommended `24 LTS`):
 
-```ash
-npm i -g brc-agent          # any OS with Node 22.13+
-brc-agent --relay https://rdp.example.com --name "My PC"
-```
-The agent prints a pairing code and opens `https://rdp.example.com/device/verify`; sign in and approve.
-Then make it start at login: `brc-agent --install-service`.
-
-Docker agent (Linux servers): `docker run -d -v brc-agent:/home/rdp/.brc -e BRC_RELAY=https://rdp.example.com -e BRC_NAME=srv1 ghcr.io/shahidx0x/better-remote-commander/agent`
-
-**Android phone** (branch `feat/android-agent`): build the APK from `apps/android-agent`, install it, enter your relay
-URL and approve the pairing. Full guide, tool list and permissions: [docs/android-agent.md](docs/android-agent.md).
-
-### 3. Connect your AI
-
-- **Claude**: Settings → Connectors → Add custom connector → URL `https://rdp.example.com/mcp` → Add → Connect → sign in → Allow.
-- **ChatGPT (MCP)**: Settings → Connectors → add `https://rdp.example.com/mcp`.
-
-Useful URLs on your relay: `/admin` (devices, audit), `/device/verify` (pairing), `/auth/clients`, `/health`.
-
-## Build from source
 ```bash
-pnpm install && pnpm build && pnpm test
-node packages/relay/dist/cli.js      # relay
-node packages/agent/dist/cli.js      # agent
+node -v
+npm -v
 ```
-Requires Node 22.13+ (uses `node:sqlite`) and pnpm 11. Design notes: `docs/architecture.md`. Security notes: `SECURITY.md`.
 
-## License
+3. **Install `@belboy47/brc-agent` headlessly** (skipping Puppeteer browser downloads):
 
-MIT — see [LICENSE](LICENSE).
+```bash
+PUPPETEER_SKIP_DOWNLOAD=true npm install -g @belboy47/brc-agent
+```
 
-## Credits
+4. **Verify installation**:
 
-The agent's tool implementation (`packages/agent/src/core`) is derived from
-[Desktop Commander MCP](https://github.com/wonderwhy-er/DesktopCommanderMCP) by Eduard Ruzga and contributors (MIT).
-Desktop Commander's hosted remote relay is proprietary; this project provides an open, self-hostable relay with the same
-device-agent model, plus OAuth for Claude/ChatGPT, device pairing, and a browser dashboard. See [NOTICE](NOTICE).
+```bash
+brc-lab-agent --help
+```
+
+### Updating an Existing Installation
+
+Update to the latest regular release without specifying any distribution tag:
+
+```bash
+PUPPETEER_SKIP_DOWNLOAD=true npm update -g @belboy47/brc-agent
+```
+
+### Windows Installation
+
+1. Install **Node.js 24 LTS** (or `>=22.13`) from [nodejs.org](https://nodejs.org/) or `winget install OpenJS.NodeJS.LTS`.
+2. In PowerShell, install the package without Puppeteer browser downloads:
+
+```powershell
+$env:PUPPETEER_SKIP_DOWNLOAD = "true"
+npm install -g @belboy47/brc-agent
+```
+
+3. Update later in PowerShell:
+
+```powershell
+$env:PUPPETEER_SKIP_DOWNLOAD = "true"
+npm update -g @belboy47/brc-agent
+```
+
+4. Start interactively or register a login service:
+
+```powershell
+brc-lab-agent --relay https://relay.example.com --name My-Workstation --no-plugins
+brc-lab-agent --install-service --no-plugins
+```
+
+> **Executable note**: Both `brc-lab-agent` and `brc-agent` are provided by `@belboy47/brc-agent`. If an older upstream `brc-agent` package is installed globally on the same machine, uninstall it first or invoke `brc-lab-agent` directly.
+
+## Usage
+
+All examples below use placeholder relay URLs (`https://relay.example.com`) and device names (`lab-node-01`). Replace them with your own relay endpoint and host label.
+
+### Standard Foreground Execution
+
+```bash
+brc-lab-agent --relay https://relay.example.com --name server-01 --no-browser --no-plugins
+```
+
+On first run, the agent prints a pairing URL and code for approval in your relay dashboard. Subsequent runs reuse the saved credentials in `~/.brc/credentials.json` (or `$BRC_HOME`).
+
+### Laboratory Networking Mode (`--lab-mode`)
+
+On a dedicated Linux host, launch manually as `root` from an interactive terminal to authorize temporary `/` filesystem scope and Linux networking/firewall administration:
+
+```bash
+sudo brc-lab-agent --relay https://relay.example.com --name lab-node-01 --lab-mode --no-browser --no-plugins
+```
+
+- Starting `--lab-mode` **does not** alter firewall rules, disable security services, or modify networking on its own.
+- Authorized commands include `iptables`, `ip6tables`, `iptables-save`, `iptables-restore`, `ip6tables-save`, `ip6tables-restore`, `nft`, `ufw`, `firewalld`, `firewall-cmd`, `ip`, `tc`, `wg`, `wg-quick`, `ss`, `sysctl`, `iperf3`, `tcpdump`, `ping`, `mtr`, and related Linux networking diagnostics.
+- Unrelated safety blocklist commands (`mkfs`, `format`, `fdisk`, `dd`, `sudo`, `su`, `passwd`, `useradd`, `shutdown`, `reboot`, `poweroff`, `visudo`, etc.) remain blocked.
+- The lab policy overlay is **runtime-only** and is never written to `config.json`.
+
+### Detached Execution & Lifecycle Management (Linux)
+
+Run the agent detached so it continues operating after your SSH session disconnects—without requiring `tmux`, `screen`, or a persistent boot service:
+
+```bash
+# Standard detached agent
+brc-lab-agent --relay https://relay.example.com --name server-01 --detach --no-browser --no-plugins
+
+# Laboratory detached agent (completes interactive authorization/pairing before detaching)
+sudo brc-lab-agent --relay https://relay.example.com --name lab-node-01 --lab-mode --detach --no-browser --no-plugins
+```
+
+Manage the detached instance:
+
+```bash
+# Inspect status, PID, mode, uptime, and log path
+brc-lab-agent --status
+
+# View recent redacted logs (default 50 lines)
+brc-lab-agent --logs
+brc-lab-agent --logs --lines 100
+
+# Gracefully stop the detached instance (SIGTERM, then SIGKILL fallback if needed)
+brc-lab-agent --stop
+```
+
+`--detach` does **not** create a `systemd` unit or enable startup after reboot. Use `--install-service` (standard mode only) if you explicitly want OS login persistence.
+
+## Security Model
+
+- **Local operator authorization**: Permission modes (`--lab-mode`, `--allow-dir`, `--detach`) are chosen locally by the operator at launch time. Remote MCP callers cannot enable `--lab-mode` or modify `blockedCommands` / `allowedDirectories` via `set_config_value`.
+- **Relay authentication & device enrollment**: Agents connect outbound over TLS (`wss://`) using per-device tokens issued only after explicit relay enrollment approval. Tokens are stored in owner-only (`0600`) files under `$BRC_HOME` and redacted from detached logs and process metadata.
+- **Permission scopes**:
+  - **Standard mode**: enforces `allowedDirectories` and the full `blockedCommands` list (including `iptables` and `firewall`).
+  - **Laboratory mode (`--lab-mode`)**: requires Linux `root` (`uid 0`) and an interactive launch; temporarily expands filesystem scope to `/` and unblocks only the explicitly listed Linux networking/firewall/diagnostics commands for that session.
+- **Operating-system privileges**: BRC never elevates OS privileges. Standard runs execute with the launching user's OS permissions; `--lab-mode` relies on the operator explicitly launching as `root`.
+- **Detached worker verification**: Detached workers validate a short-lived, single-use `0600` local handoff token written by the interactive parent process, preventing unattended scripts from bypassing interactive authorization for `--lab-mode`.
+- **Risks & responsible use**: Running any remote execution agent as `root` with firewall and `/` access carries substantial operational risk (including accidental lockout or service disruption). Use `--lab-mode` only on dedicated, authorized infrastructure where you have console/recovery access.
+
+## Roadmap
+
+Planned areas for future releases (not implemented in v2.0.18):
+
+- Scoped, operator-selectable capability profiles (e.g., read-only diagnostics vs. full network-lab mode).
+- Structured local audit event streams for compliance and experiment reproducibility.
+- Named multi-instance support for detached Linux agents.
+- Expanded automated cross-platform and containerized Linux integration test coverage in CI.
+
+## Attribution and Licensing
+
+This project is an **independently maintained derivative** of [Better Remote Commander](https://github.com/shahidx0x/better-remote-commander) by `shahidx0x` and its contributors, with its own development direction, packaging (`@belboy47/brc-agent`), and release cadence.
+
+Core tool implementations under `packages/agent/src/core/` include code derived from [Desktop Commander MCP](https://github.com/wonderwhy-er/DesktopCommanderMCP) (MIT License, Copyright (c) 2024–2025 Eduard Ruzga and Desktop Commander Contributors).
+
+All original upstream copyright notices, [`LICENSE`](./LICENSE), [`NOTICE`](./NOTICE), and [`packages/agent/src/core/LICENSE-desktop-commander`](./packages/agent/src/core/LICENSE-desktop-commander) are preserved under the MIT License.

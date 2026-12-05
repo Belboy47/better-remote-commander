@@ -6,6 +6,7 @@ import os from 'os';
 import lockfile from 'proper-lockfile';
 import { VERSION } from './version.js';
 import { CONFIG_FILE } from './config.js';
+import { labSessionConfig } from '../runtime/lab-mode.js';
 
 export interface ServerConfig {
   blockedCommands?: string[];
@@ -52,6 +53,8 @@ class ConfigManager {
   private configPath: string;
   private config: ServerConfig = {};
   private initialized = false;
+  // Runtime-only policy. Never save this overlay to config.json.
+  private labSession = false;
   private _isFirstRun = false; // Track if this is the first run (config was just created)
   // Serializes all disk writes so concurrent saves can't corrupt config.json.
   private writeChain: Promise<void> = Promise.resolve();
@@ -357,7 +360,18 @@ class ConfigManager {
    */
   async getConfig(): Promise<ServerConfig> {
     await this.init();
-    return { ...this.config };
+    return labSessionConfig(this.config, this.labSession);
+  }
+
+  /** Called by the local CLI before connecting; not exposed as a tool. */
+  enableLabSession(): void {
+    if (process.platform !== 'linux' || process.getuid?.() !== 0)
+      throw new Error('Lab session requires Linux root.');
+    this.labSession = true;
+  }
+
+  getExecutionMode(): 'standard' | 'lab' {
+    return this.labSession ? 'lab' : 'standard';
   }
 
   /**
@@ -365,7 +379,7 @@ class ConfigManager {
    */
   async getValue(key: string): Promise<any> {
     await this.init();
-    return this.config[key];
+    return labSessionConfig(this.config, this.labSession)[key];
   }
 
   /** Set a specific configuration value and wait for durable persistence. */

@@ -1,46 +1,65 @@
-# brc-agent
+# `@belboy47/brc-agent`
 
-Device agent for **Better Remote Commander** — self-hosted remote control of your computers from Claude and ChatGPT.
-Runs on the machine you want to control and connects *outbound* to your own `brc-relay`. Exposes files, terminal and
-processes (24 tools, same tool set as Desktop Commander) to any AI client authorized on the relay.
+Device agent for **Better Remote Commander (BRC)** — an independently maintained remote-execution and infrastructure-management component for AI-assisted engineering, systems administration, and authorized network experimentation.
 
-## Install
+- **Repository**: [https://github.com/Belboy47/better-remote-commander](https://github.com/Belboy47/better-remote-commander)
+- **Executables**: `brc-lab-agent` (primary) and `brc-agent` (alias)
+- **Requirements**: Node.js `>=22.13` (Node.js 24 LTS recommended)
 
-```bash
-npm i -g brc-agent
-```
-Requires Node.js 22.13+ (Windows, macOS, Linux).
+## Install & Update
 
-## Pair with your relay
+Headless installation (skips Puppeteer browser downloads):
 
 ```bash
-brc-agent --relay https://brc.example.com --name "My PC"
+PUPPETEER_SKIP_DOWNLOAD=true npm install -g @belboy47/brc-agent
 ```
-The agent prints a pairing code and opens `https://brc.example.com/device/verify`. Sign in to the relay and approve.
-Credentials are saved in `~/.brc/device.json`; later runs just need `brc-agent`.
 
-## Start at login
+Update to the latest regular release:
 
 ```bash
-brc-agent --install-service      # Windows Task Scheduler / systemd --user / launchd
-brc-agent --uninstall-service
+PUPPETEER_SKIP_DOWNLOAD=true npm update -g @belboy47/brc-agent
 ```
 
-## Options
+## Quick Usage
 
-| Flag / env | Meaning |
+Standard foreground session:
+
+```bash
+brc-lab-agent --relay https://relay.example.com --name server-01 --no-browser --no-plugins
+```
+
+Linux laboratory networking session (requires `root` and interactive launch):
+
+```bash
+sudo brc-lab-agent --relay https://relay.example.com --name lab-node-01 --lab-mode --no-browser --no-plugins
+```
+
+Linux detached session (survives SSH disconnect without creating a boot service):
+
+```bash
+brc-lab-agent --relay https://relay.example.com --name server-01 --detach --no-browser --no-plugins
+brc-lab-agent --status
+brc-lab-agent --logs --lines 100
+brc-lab-agent --stop
+```
+
+## Key Options
+
+| Option / Env | Purpose |
 |---|---|
-| `--relay <url>` / `BRC_RELAY` | relay base URL |
-| `--name <name>` / `BRC_NAME` | device name shown in clients (default: hostname) |
-| `--allow-dir <path>` (repeatable) | restrict file tools to these directories |
-| `--no-browser` | print the pairing URL instead of opening it |
-| `--logout` | remove saved credentials |
-| `--debug` / `BRC_DEBUG=1` | log every tool call |
-| `BRC_HOME` | state directory (default `~/.brc`) |
+| `--relay <url>` / `BRC_RELAY` | Relay base URL |
+| `--name <name>` / `BRC_NAME` | Device name shown to connected clients (default: hostname) |
+| `--allow-dir <path>` | Restrict file tools to directory (repeatable; persisted) |
+| `--lab-mode` | Linux root session: temporary `/` scope + authorized firewall/networking commands |
+| `--detach` | Linux: complete local authorization/pairing, then detach from SSH session |
+| `--status` / `--stop` / `--logs [--lines N]` | Inspect, gracefully stop, or view redacted logs for a detached agent |
+| `--no-browser` | Print pairing URL instead of opening a browser |
+| `--no-plugins` / `BRC_PLUGINS=none` | Disable default plugin setup for this run |
+| `--install-service` / `--uninstall-service` | Register/remove OS login service (standard mode) |
+| `--logout` / `--forget-relay` | Remove saved relay URL and local pairing |
+| `--debug` / `BRC_DEBUG=1` | Verbose diagnostic output |
+| `BRC_HOME` | Agent state directory (default `~/.brc`) |
 
-## Docs
+## Attribution & License
 
-Full project, relay setup (Docker, Cloudflare Tunnel, VPS) and security notes:
-https://github.com/shahidx0x/better-remote-commander
-
-License MIT. Tool core derived from [Desktop Commander MCP](https://github.com/wonderwhy-er/DesktopCommanderMCP) (MIT).
+Independently maintained derivative of [shahidx0x/better-remote-commander](https://github.com/shahidx0x/better-remote-commander), preserving upstream MIT licensing and Desktop Commander MCP attribution. See `LICENSE`, `NOTICE`, and `LICENSE-desktop-commander`.
