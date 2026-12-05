@@ -2,6 +2,13 @@
 
 All notable changes to this independently maintained Better Remote Commander (BRC) project are documented in this file.
 
+## [3.1.2] - 2026-12-05
+
+### Changed
+- **C-Tunnel-inspired terminal UI polish (`packages/agent/src/manager.ts`)**:
+  - Added bold ASCII `BRC` header logo, subtle version/platform subtitle, double-line Unicode section dividers (`═══`), aligned `KV` status rows (gray labels, bold/colored values), aligned `n) Title  description` hierarchical menu options, and consistent `[OK]` / `[!]` / `[X]` / `[*]` status prefixes.
+  - Preserved single-keypress instant selection (no Enter required in a TTY), screen clearing on every transition, and pause-on-output.
+
 ## [3.1.1] - 2026-12-05
 
 ### Changed

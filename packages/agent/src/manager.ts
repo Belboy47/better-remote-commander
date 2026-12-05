@@ -1,11 +1,12 @@
 /**
  * Interactive terminal manager for Better Remote Commander (`brc`).
  *
- * Features:
- * - Clean hierarchical menus (single-digit keys 0-9, no Enter needed in a TTY).
- * - Screen-clearing transitions between views with pause-on-output.
- * - ANSI colorized status badges and key highlights (respecting NO_COLOR / BRC_COLOR=0).
- * - Cross-platform (Linux, Windows, macOS) backed by the exact same runtime modules as the CLI.
+ * Visual style inspired by C-Tunnel's clean terminal UI:
+ * - Bold ASCII logo + subtle subtitle + double-line Unicode rules (═)
+ * - Aligned KV status block (gray labels, bold/colored values)
+ * - Clean aligned `n) Title  description` hierarchical menus
+ * - Consistent [OK] / [!] / [X] / [*] status prefixes
+ * - Instant single-keypress selection (no Enter needed in a TTY) + screen clear on transitions
  */
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -83,6 +84,8 @@ export interface ManagerDeps {
   disablePdf?: (removeFiles?: boolean) => { ok: boolean; status: PdfBrowserStatus; message: string };
 }
 
+const RULE_WIDTH = 62;
+
 /** Build the CLI arguments that `Start Agent` passes to `cli.js` from saved preferences. */
 export function buildManagerLaunchArgs(
   prefs: ManagerPreferences,
@@ -104,12 +107,37 @@ export function buildManagerLaunchArgs(
   return args;
 }
 
-function ansi(text: string, code: string, color: boolean): string {
-  return color ? `\x1b[${code}m${text}\x1b[0m` : text;
-}
+// ─── C-Tunnel-inspired UI primitives ─────────────────────────────────────────
 
-function keyBadge(k: string, color: boolean): string {
-  return ansi(`[${k}]`, '1;96', color);
+const c = (text: string, code: string, color: boolean) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
+const rule = (color: boolean) => ` ${c('═'.repeat(RULE_WIDTH), '90', color)}`;
+const sectionTitle = (title: string, color: boolean) =>
+  `\n ${c(title.toUpperCase(), '1;96', color)}\n${rule(color)}\n`;
+const kv = (key: string, val: string, color: boolean) =>
+  `   ${c(key.padEnd(16), '90', color)} ${val}`;
+const opt = (num: string, title: string, desc: string, color: boolean, width = 23) => {
+  const n = c(`${num.padStart(2)})`, '1;96', color);
+  const t = c(title.padEnd(width), '1;97', color);
+  return desc ? ` ${n} ${t}  ${c(desc, '90', color)}` : ` ${n} ${c(title, '1;97', color)}`;
+};
+const okMsg = (msg: string, color: boolean) => ` ${c('[OK]', '1;92', color)} ${msg}`;
+const warnMsg = (msg: string, color: boolean) => ` ${c('[!]', '1;93', color)}  ${msg}`;
+const errMsg = (msg: string, color: boolean) => ` ${c('[X]', '1;91', color)}  ${c(msg, '91', color)}`;
+const infoMsg = (msg: string, color: boolean) => ` ${c('[*]', '90', color)}  ${msg}`;
+
+function brcLogo(version: string, platform: NodeJS.Platform, color: boolean): string {
+  const art = [
+    '  ____  ____   ____ ',
+    ' | __ )|  _ \\ / ___|',
+    ' |  _ \\| |_) | |    ',
+    ' | |_) |  _ <| |___ ',
+    ' |____/|_| \\_\\\\____|',
+  ].join('\n');
+  return [
+    c(art, '1;96', color),
+    ` ${c(`BRC v${version} — Better Remote Commander (${platform})`, '90', color)}`,
+    rule(color),
+  ].join('\n');
 }
 
 function createInteractiveIO(color: boolean): ManagerIO {
@@ -146,8 +174,7 @@ function createInteractiveIO(color: boolean): ManagerIO {
       const onData = (chunk: Buffer | string) => {
         const s = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
         if (!s) return;
-        if (s === '\x03') { finish('0'); return; } // Ctrl+C
-        // Ignore ANSI arrow/function escape sequences; accept single printable char or Enter.
+        if (s === '\x03') { finish('0'); return; }
         if (s.startsWith('\x1b')) return;
         const ch = s[0];
         if (ch === '\r' || ch === '\n') { finish(''); return; }
@@ -179,8 +206,8 @@ function createInteractiveIO(color: boolean): ManagerIO {
         process.stdout.write('\x1b[2J\x1b[H');
       }
     },
-    async pause(message = ansi('Press any key to continue...', '2', color)): Promise<void> {
-      await readSingleKey(`\n${message}`);
+    async pause(message = c('Press any key to continue...', '90', color)): Promise<void> {
+      await readSingleKey(`\n ${message}`);
     },
     write(line: string): void {
       process.stdout.write(line + '\n');
@@ -216,61 +243,46 @@ export function renderManagerDashboard(opts: {
     ? 'detached'
     : (detachSupported && prefs.detachByDefault ? 'detached (default)' : 'foreground');
 
-  const statePlain = running && record
-    ? `RUNNING (PID ${record.pid}, uptime ${formatUptime(record.startedAt)})`
-    : 'STOPPED';
-  const stateColored = running
-    ? ansi(statePlain, '1;92', color)
-    : ansi(statePlain, '1;93', color);
+  const stateText = running && record
+    ? c(`RUNNING (PID ${record.pid}, uptime ${formatUptime(record.startedAt)})`, '1;92', color)
+    : c('STOPPED', '1;93', color);
 
-  const relayConnPlain = running ? relayState : 'n/a (stopped)';
-  const relayConnColored = !running
-    ? ansi(relayConnPlain, '2', color)
+  const relayText = !running
+    ? c('n/a (stopped)', '90', color)
     : relayState === 'connected'
-      ? ansi(relayConnPlain, '1;92', color)
-      : ansi(relayConnPlain, '1;93', color);
+      ? c('connected', '1;92', color)
+      : c(relayState, '1;93', color);
 
-  const profileColored = activeProfile === 'lab-networking'
-    ? ansi(activeProfile, '1;95', color)
-    : ansi(activeProfile, '1;94', color);
+  const profileText = activeProfile === 'lab-networking'
+    ? c(activeProfile, '1;95', color)
+    : c(activeProfile, '1;97', color);
 
-  const width = 76;
-  const rule = '-'.repeat(width - 2);
-  const border = (s: string) => ansi(s, '2;34', color);
-  const label = (s: string) => ansi(s, '2', color);
-  const row = (rawLeft: string, styledLeft = rawLeft) => {
-    const pad = Math.max(0, width - 4 - rawLeft.length);
-    return border('| ') + styledLeft + ' '.repeat(pad) + border(' |');
-  };
-
-  const title = ` BRC v${version} (${platform})  |  Better Remote Commander`;
   const lines = [
-    border('+' + rule + '+'),
-    row(title, ansi(title, '1;96', color)),
-    border('+' + rule + '+'),
-    row(` Agent State     : ${statePlain}`, ` ${label('Agent State     :')} ${stateColored}`),
-    row(` Relay Status    : ${relayConnPlain}`, ` ${label('Relay Status    :')} ${relayConnColored}`),
-    row(` Device Name     : ${device}`, ` ${label('Device Name     :')} ${ansi(device, '1', color)}`),
-    row(` Relay Address   : ${relay}`, ` ${label('Relay Address   :')} ${relay}`),
-    row(` Active Profile  : ${activeProfile}`, ` ${label('Active Profile  :')} ${profileColored}`),
+    brcLogo(version, platform, color),
+    '',
+    kv('Agent State', stateText, color),
+    kv('Relay Status', relayText, color),
+    kv('Device Name', c(device, '1;97', color), color),
+    kv('Relay Address', c(relay, '37', color), color),
+    kv('Active Profile', profileText, color),
     ...(running && activeProfile !== savedProfile
-      ? [row(` Saved Profile   : ${savedProfile} (restart to apply)`, ` ${label('Saved Profile   :')} ${ansi(savedProfile + ' (restart to apply)', '33', color)}`)]
+      ? [kv('Saved Profile', c(`${savedProfile} (restart to apply)`, '33', color), color)]
       : []),
-    row(` Execution Mode  : ${execMode}`, ` ${label('Execution Mode  :')} ${execMode}`),
-    border('+' + rule + '+'),
+    kv('Execution Mode', c(execMode, '37', color), color),
     '',
-    `  ${ansi('MAIN MENU', '1;97', color)} ${ansi('(press key — no Enter required)', '2', color)}`,
+    rule(color),
     '',
-    `  ${keyBadge('1', color)} Agent Control          ${ansi('start, stop, restart, status, logs', '2', color)}`,
-    `  ${keyBadge('2', color)} Connection & Identity  ${ansi('relay URL, device name, pairing', '2', color)}`,
-    `  ${keyBadge('3', color)} Features & Modes       ${ansi('--detach, --lab-mode, browser, plugins, PDF', '2', color)}`,
-    `  ${keyBadge('4', color)} Permissions & Scopes   ${ansi('profiles & local capability groups', '2', color)}`,
-    `  ${keyBadge('5', color)} Permitted Directories  ${ansi('allowedDirectories & OS scope', '2', color)}`,
-    `  ${keyBadge('6', color)} Updates & Maintenance  ${ansi('check & install @belboy47/brc-agent', '2', color)}`,
+    opt('1', 'Agent Control', 'start, stop, restart, status, logs', color),
+    opt('2', 'Connection & Identity', 'relay URL, device name, pairing', color),
+    opt('3', 'Features & Modes', '--detach, --lab-mode, browser, plugins, PDF', color),
+    opt('4', 'Permissions & Scopes', 'profiles & local capability groups', color),
+    opt('5', 'Permitted Directories', 'allowedDirectories & OS scope', color),
+    opt('6', 'Updates & Maintenance', 'check & install @belboy47/brc-agent', color),
     '',
-    `  ${keyBadge('7', color)} Stop Agent & Exit`,
-    `  ${keyBadge('0', color)} Exit Manager ${ansi('(leave running agent active)', '2', color)}`,
+    opt('7', 'Stop Agent & Exit', 'stop detached agent then quit', color),
+    opt('0', 'Exit', 'leave running agent active', color),
     '',
+    rule(color),
   ];
   return lines.join('\n');
 }
@@ -288,31 +300,31 @@ export function renderFeaturesSummary(opts: {
   const savedLab = p.permissionProfile === 'lab-networking';
   const liveLab = running ? record?.mode === 'lab' : undefined;
 
-  const badge = (on: boolean) => (on ? ansi('ENABLED ', '1;92', color) : ansi('DISABLED', '2;33', color));
+  const badge = (on: boolean) => (on ? c('ENABLED', '1;92', color) : c('DISABLED', '90', color));
   const fmt = (savedOn: boolean, liveOn?: boolean): string => {
     const s = badge(savedOn);
     if (!running || liveOn === undefined) return s;
     return savedOn === liveOn
-      ? `${s} ${ansi(`(live: ${liveOn ? 'ON' : 'OFF'})`, '2', color)}`
-      : `${s} ${ansi(`(live: ${liveOn ? 'ON' : 'OFF'} — restart required)`, '33', color)}`;
+      ? `${s} ${c(`(live: ${liveOn ? 'ON' : 'OFF'})`, '90', color)}`
+      : `${s} ${c(`(live: ${liveOn ? 'ON' : 'OFF'} — restart required)`, '33', color)}`;
   };
 
   const pdfLabel = pdfStatus.enabled
-    ? ansi(pdfStatus.installed ? 'ENABLED (installed)' : 'ENABLED (not installed)', '1;92', color)
-    : ansi(pdfStatus.installed ? 'DISABLED (cached on disk)' : 'DISABLED (not installed)', '2;33', color);
+    ? c(pdfStatus.installed ? 'ENABLED (installed)' : 'ENABLED (not installed)', '1;92', color)
+    : c(pdfStatus.installed ? 'DISABLED (cached)' : 'DISABLED (not installed)', '90', color);
 
   return [
-    ansi('  FEATURES & MODES', '1;96', color),
-    ansi('  Toggle CLI-equivalent flags and optional extensions', '2', color),
+    sectionTitle('Features & Modes', color),
+    opt('1', 'Detached execution', `[--detach]             ${fmt(p.detachByDefault, running ? true : undefined)}`, color),
+    opt('2', 'Laboratory mode', `[--lab-mode]           ${fmt(savedLab, liveLab)}`, color),
+    opt('3', 'Browser pairing', `[--no-browser]         ${badge(p.openBrowser)}`, color),
+    opt('4', 'Default plugins', `[--no-plugins]         ${badge(p.enablePlugins)}`, color),
+    opt('5', 'PDF browser ext', `[--enable-pdf-browser] ${pdfLabel}`, color),
+    opt('6', 'Restore defaults', 'reset features & permissions to standard', color),
     '',
-    `  ${keyBadge('1', color)} Detached execution   ${ansi('[--detach]', '2', color)}             : ${fmt(p.detachByDefault, running ? true : undefined)}`,
-    `  ${keyBadge('2', color)} Laboratory mode      ${ansi('[--lab-mode]', '2', color)}           : ${fmt(savedLab, liveLab)}`,
-    `  ${keyBadge('3', color)} Open browser pairing ${ansi('[--no-browser]', '2', color)}         : ${badge(p.openBrowser)}`,
-    `  ${keyBadge('4', color)} Default plugins      ${ansi('[--no-plugins]', '2', color)}         : ${badge(p.enablePlugins)}`,
-    `  ${keyBadge('5', color)} PDF browser ext      ${ansi('[--enable-pdf-browser]', '2', color)} : ${pdfLabel}`,
-    `  ${keyBadge('6', color)} Restore all feature & permission defaults`,
-    `  ${keyBadge('0', color)} Back to Main Menu`,
+    opt('0', 'Back', 'return to main menu', color),
     '',
+    rule(color),
   ].join('\n');
 }
 
@@ -328,7 +340,8 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
   const pauseScreen = async (msg?: string) => {
     if (io.pause) await io.pause(msg);
   };
-  const readMenuKey = async (prompt: string): Promise<string | null> => {
+  const readMenuKey = async (labelText: string): Promise<string | null> => {
+    const prompt = ` ${c(labelText, '1;97', color)} ${c('(press key)', '90', color)}: `;
     if (io.readKey) return io.readKey(prompt);
     return io.ask(prompt);
   };
@@ -354,7 +367,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
   });
 
   const confirm = async (prompt: string): Promise<boolean> => {
-    const ans = await io.ask(prompt);
+    const ans = await io.ask(` ${c(prompt, '1;97', color)} ${c('[y/N]', '90', color)}: `);
     return ans !== null && /^(?:y|yes)$/i.test(ans.trim());
   };
 
@@ -363,33 +376,36 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
     const creds = loadCreds();
     const st = getStatus();
     if (st.running && st.record) {
-      io.write(ansi(`Agent is already running (PID ${st.record.pid}).`, '33', color));
+      io.write(warnMsg(`Agent is already running (PID ${st.record.pid}).`, color));
       return false;
     }
     const relay = cfg.preferences.relayUrl ?? creds?.relayUrl;
     if (!relay) {
-      io.write(ansi('No relay address configured yet. Configure one in Connection & Identity first.', '33', color));
+      io.write(warnMsg('No relay address configured yet. Set one in Connection & Identity first.', color));
       return false;
     }
     if (cfg.preferences.permissionProfile === 'lab-networking') {
       if (platform === 'linux' && uid !== 0) {
-        io.write(ansi('Error: lab-networking profile on Linux requires root (run `sudo brc`).', '31', color));
+        io.write(errMsg('lab-networking profile on Linux requires root (run `sudo brc`).', color));
         return false;
       }
       if (platform === 'win32' && !(deps.isAdmin ?? isWindowsAdmin())) {
-        io.write(ansi('Error: lab-networking profile on Windows requires an elevated Administrator terminal.', '31', color));
+        io.write(errMsg('lab-networking profile on Windows requires an elevated Administrator terminal.', color));
         return false;
       }
     }
     const args = buildManagerLaunchArgs(cfg.preferences, creds, platform);
     io.write(
-      args.includes('--detach')
-        ? ansi('Starting agent (will complete any required enrollment, then detach)...', '36', color)
-        : ansi('Starting agent in foreground mode (Ctrl+C to stop and return)...', '36', color),
+      infoMsg(
+        args.includes('--detach')
+          ? 'Starting agent (will complete any required enrollment, then detach)...'
+          : 'Starting agent in foreground mode (Ctrl+C to stop and return)...',
+        color,
+      ),
     );
     const res = await launchAgent(args);
     if (!res.ok) {
-      io.write(ansi(`Start failed (exit code ${res.code})${res.message ? `: ${res.message}` : ''}.`, '31', color));
+      io.write(errMsg(`Start failed (exit code ${res.code})${res.message ? `: ${res.message}` : ''}.`, color));
       return false;
     }
     return true;
@@ -397,16 +413,16 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
 
   const handleStop = async (): Promise<void> => {
     const res = await stopAgent();
-    io.write(res.stopped ? ansi(res.message, '32', color) : ansi(res.message, '33', color));
+    io.write(res.stopped ? okMsg(res.message, color) : warnMsg(res.message, color));
   };
 
   const handleRestart = async (): Promise<void> => {
     const st = getStatus();
     if (st.running) {
       const stopRes = await stopAgent();
-      io.write(stopRes.message);
+      io.write(infoMsg(stopRes.message, color));
       if (!stopRes.stopped && !stopRes.staleCleaned) {
-        io.write(ansi('Aborting restart because the existing instance could not be stopped.', '31', color));
+        io.write(errMsg('Aborting restart because the existing instance could not be stopped.', color));
         return;
       }
     }
@@ -416,11 +432,11 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
   const offerControlledRestart = async (reason: string): Promise<void> => {
     const st = getStatus();
     if (!st.running) return;
-    io.write(ansi(`\nNote: ${reason}`, '33', color));
-    if (await confirm('Restart the running agent now to apply changes? [y/N]: ')) {
+    io.write('\n' + warnMsg(reason, color));
+    if (await confirm('Restart the running agent now to apply changes?')) {
       await handleRestart();
     } else {
-      io.write('Changes saved. Restart the agent later to apply them.');
+      io.write(infoMsg('Changes saved. Restart the agent later to apply them.', color));
     }
   };
 
@@ -428,42 +444,44 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
     for (;;) {
       clearScreen();
       const st = getStatus();
-      const stateBadge = st.running && st.record
-        ? ansi(`RUNNING (PID ${st.record.pid}, uptime ${formatUptime(st.record.startedAt)})`, '1;92', color)
-        : ansi('STOPPED', '1;93', color);
+      const stateVal = st.running && st.record
+        ? c(`RUNNING (PID ${st.record.pid}, uptime ${formatUptime(st.record.startedAt)})`, '1;92', color)
+        : c('STOPPED', '1;93', color);
 
       io.write([
-        ansi('  AGENT CONTROL', '1;96', color),
-        `  Current state: ${stateBadge}`,
+        sectionTitle('Agent Control', color),
+        kv('Status', stateVal, color),
         '',
-        `  ${keyBadge('1', color)} Start agent`,
-        `  ${keyBadge('2', color)} Stop agent`,
-        `  ${keyBadge('3', color)} Restart agent`,
-        `  ${keyBadge('4', color)} Detailed agent status`,
-        `  ${keyBadge('5', color)} View agent logs (last 50 lines)`,
-        `  ${keyBadge('0', color)} Back to Main Menu`,
+        opt('1', 'Start agent', 'launch using saved profile & preferences', color),
+        opt('2', 'Stop agent', 'gracefully stop running detached agent', color),
+        opt('3', 'Restart agent', 'stop and relaunch with current settings', color),
+        opt('4', 'Detailed status', 'PID, profile, relay state, log path', color),
+        opt('5', 'View logs', 'last 50 redacted log lines', color),
         '',
+        opt('0', 'Back', 'return to main menu', color),
+        '',
+        rule(color),
       ].join('\n'));
 
-      const choice = await readMenuKey('Select [0-5]: ');
+      const choice = await readMenuKey('Enter choice [0-5]');
       if (choice === null || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
-      const c = choice.trim();
+      const cChoice = choice.trim();
 
-      if (c === '1') {
+      if (cChoice === '1') {
         await handleStart();
         await pauseScreen();
-      } else if (c === '2') {
+      } else if (cChoice === '2') {
         await handleStop();
         await pauseScreen();
-      } else if (c === '3') {
+      } else if (cChoice === '3') {
         await handleRestart();
         await pauseScreen();
-      } else if (c === '4') {
+      } else if (cChoice === '4') {
         io.write('\n' + getStatus().message);
         await pauseScreen();
-      } else if (c === '5') {
+      } else if (cChoice === '5') {
         const logs = readLogs(50);
-        io.write(`\n--- Agent Logs (${logs.logFile}) ---\n${logs.text}`);
+        io.write(`\n ${c(`Logs (${logs.logFile})`, '1;97', color)}\n${rule(color)}\n${logs.text}`);
         await pauseScreen();
       }
     }
@@ -478,42 +496,44 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
       const currentName = cfg.preferences.deviceName ?? creds?.name ?? os.hostname();
 
       io.write([
-        ansi('  CONNECTION & IDENTITY', '1;96', color),
-        `  Relay URL   : ${currentRelay}`,
-        `  Device Name : ${currentName}`,
-        `  Paired      : ${creds ? ansi('yes', '32', color) : ansi('no', '33', color)}`,
+        sectionTitle('Connection & Identity', color),
+        kv('Relay URL', c(currentRelay, '1;97', color), color),
+        kv('Device Name', c(currentName, '1;97', color), color),
+        kv('Paired', creds ? c('yes', '1;92', color) : c('no', '1;93', color), color),
         '',
-        `  ${keyBadge('1', color)} Configure relay URL & device name`,
-        `  ${keyBadge('2', color)} Forget saved relay & pairing credentials`,
-        `  ${keyBadge('0', color)} Back to Main Menu`,
+        opt('1', 'Configure relay', 'set relay URL and device name', color),
+        opt('2', 'Forget pairing', 'clear saved relay URL & credentials', color),
         '',
+        opt('0', 'Back', 'return to main menu', color),
+        '',
+        rule(color),
       ].join('\n'));
 
-      const choice = await readMenuKey('Select [0-2]: ');
+      const choice = await readMenuKey('Enter choice [0-2]');
       if (choice === null || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
-      const c = choice.trim();
+      const cChoice = choice.trim();
 
-      if (c === '1') {
+      if (cChoice === '1') {
         const baseRelay = cfg.preferences.relayUrl ?? creds?.relayUrl ?? '';
-        const rawRelay = await io.ask(`Relay URL [${baseRelay || 'https://relay.example.com'}]: `);
+        const rawRelay = await io.ask(` Relay URL [${baseRelay || 'https://relay.example.com'}]: `);
         if (rawRelay === null) continue;
         let nextRelay = baseRelay;
         if (rawRelay.trim()) {
           try {
             nextRelay = normalizeRelayUrl(rawRelay.trim(), true);
           } catch (err) {
-            io.write(ansi(`Invalid relay URL: ${err instanceof Error ? err.message : String(err)}`, '31', color));
+            io.write(errMsg(`Invalid relay URL: ${err instanceof Error ? err.message : String(err)}`, color));
             await pauseScreen();
             continue;
           }
         }
-        const rawName = await io.ask(`Device name [${currentName}]: `);
+        const rawName = await io.ask(` Device name [${currentName}]: `);
         if (rawName === null) continue;
         let nextName = currentName;
         if (rawName.trim()) {
           const v = validateDeviceName(rawName);
           if (!v.valid || !v.value) {
-            io.write(ansi(`Invalid device name: ${v.error}`, '31', color));
+            io.write(errMsg(`Invalid device name: ${v.error}`, color));
             await pauseScreen();
             continue;
           }
@@ -523,16 +543,16 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
           if (nextRelay) preferences.relayUrl = nextRelay;
           preferences.deviceName = nextName;
         }, deps.brcHome, platform);
-        io.write(ansi(`Saved relay "${nextRelay || '(unset)'}" and device name "${nextName}".`, '32', color));
+        io.write(okMsg(`Saved relay "${nextRelay || '(unset)'}" and device name "${nextName}".`, color));
         await offerControlledRestart('Relay/device settings changed.');
         await pauseScreen();
-      } else if (c === '2') {
-        if (await confirm('Forget saved relay URL and local pairing credentials? [y/N]: ')) {
+      } else if (cChoice === '2') {
+        if (await confirm('Forget saved relay URL and local pairing credentials?')) {
           clearCreds();
           updateLocalConfig(({ preferences }) => {
             delete preferences.relayUrl;
           }, deps.brcHome, platform);
-          io.write(ansi('Cleared saved relay URL and local pairing credentials.', '32', color));
+          io.write(okMsg('Cleared saved relay URL and local pairing credentials.', color));
           await pauseScreen();
         }
       }
@@ -546,56 +566,61 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
       const st = getStatus();
       const labActive = st.running ? st.record?.mode === 'lab' : cfg.preferences.permissionProfile === 'lab-networking';
 
-      io.write(ansi('  PERMITTED DIRECTORIES', '1;96', color));
-      if (cfg.allowedDirectories.length === 0) {
-        io.write('  Saved allowedDirectories: (none — default)');
-      } else {
-        cfg.allowedDirectories.forEach((d, idx) => io.write(`  ${idx + 1}) ${d}`));
-      }
-      for (const line of describeEffectiveFilesystemScope({
+      const scopeLines = describeEffectiveFilesystemScope({
         savedAllowedDirectories: cfg.allowedDirectories,
         labSessionActive: labActive,
         platform,
-      })) {
-        io.write(ansi(`  ${line}`, '2', color));
-      }
-      io.write('');
-      io.write(`  ${keyBadge('1', color)} Add directory`);
-      io.write(`  ${keyBadge('2', color)} Remove directory`);
-      io.write(`  ${keyBadge('3', color)} Restore default directory settings`);
-      io.write(`  ${keyBadge('0', color)} Back to Main Menu`);
-      io.write('');
+      }).map((l) => `   ${c(l, '90', color)}`);
 
-      const choice = await readMenuKey('Select [0-3]: ');
+      const dirLines = cfg.allowedDirectories.length === 0
+        ? [`   ${c('(none — default)', '90', color)}`]
+        : cfg.allowedDirectories.map((d, idx) => `   ${c(`${idx + 1})`, '96', color)} ${d}`);
+
+      io.write([
+        sectionTitle('Permitted Directories', color),
+        ...dirLines,
+        '',
+        ...scopeLines,
+        '',
+        opt('1', 'Add directory', 'validate path/symlink & add to allowlist', color),
+        opt('2', 'Remove directory', 'remove an entry from allowlist', color),
+        opt('3', 'Restore defaults', 'clear saved allowedDirectories', color),
+        '',
+        opt('0', 'Back', 'return to main menu', color),
+        '',
+        rule(color),
+      ].join('\n'));
+
+      const choice = await readMenuKey('Enter choice [0-3]');
       if (choice === null || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
-      const c = choice.trim();
+      const cChoice = choice.trim();
 
-      if (c === '1') {
-        const input = await io.ask('Directory path to permit: ');
+      if (cChoice === '1') {
+        const input = await io.ask(' Directory path to permit: ');
         if (!input || !input.trim()) continue;
         const v = validateDirectoryPath(input);
         if (!v.valid || !v.normalizedPath) {
-          io.write(ansi(`Validation failed: ${v.error}`, '31', color));
+          io.write(errMsg(`Validation failed: ${v.error}`, color));
           await pauseScreen();
           continue;
         }
         if (v.isSymlink && v.realPath) {
-          io.write(`Note: "${v.normalizedPath}" resolves to "${v.realPath}". Storing normalized real path.`);
+          io.write(infoMsg(`"${v.normalizedPath}" resolves to "${v.realPath}". Storing real path.`, color));
         }
         const target = v.realPath ?? v.normalizedPath;
         updateLocalConfig(({ allowedDirectories }) => {
           allowedDirectories.push(target);
         }, deps.brcHome, platform);
-        io.write(ansi(`Added permitted directory: ${target}`, '32', color));
+        io.write(okMsg(`Added permitted directory: ${target}`, color));
         await offerControlledRestart('Directory policy updated.');
         await pauseScreen();
-      } else if (c === '2') {
+      } else if (cChoice === '2') {
         if (cfg.allowedDirectories.length === 0) {
-          io.write('No saved directories to remove.');
+          io.write(infoMsg('No saved directories to remove.', color));
           await pauseScreen();
           continue;
         }
-        const raw = await io.ask('Enter number or path to remove: ');
+        const raw = await io.ask(' Enter number or path to remove: ');
         if (!raw || !raw.trim()) continue;
         const idx = Number.parseInt(raw.trim(), 10);
         let removed: string | undefined;
@@ -608,18 +633,18 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
           }
         }, deps.brcHome, platform);
         if (removed) {
-          io.write(ansi(`Removed permitted directory: ${removed}`, '32', color));
+          io.write(okMsg(`Removed permitted directory: ${removed}`, color));
           await offerControlledRestart('Directory policy updated.');
         } else {
-          io.write(ansi('Directory not found in saved list.', '33', color));
+          io.write(warnMsg('Directory not found in saved list.', color));
         }
         await pauseScreen();
-      } else if (c === '3') {
-        if (await confirm('Restore default directory settings (clear saved allowedDirectories)? [y/N]: ')) {
+      } else if (cChoice === '3') {
+        if (await confirm('Restore default directory settings (clear saved allowedDirectories)?')) {
           updateLocalConfig(({ allowedDirectories }) => {
             allowedDirectories.length = 0;
           }, deps.brcHome, platform);
-          io.write(ansi('Restored default directory settings.', '32', color));
+          io.write(okMsg('Restored default directory settings.', color));
           await offerControlledRestart('Directory policy restored to defaults.');
           await pauseScreen();
         }
@@ -641,71 +666,74 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
       });
 
       io.write([
-        ansi('  PERMISSIONS & SCOPED CAPABILITIES', '1;96', color),
-        `  Saved profile   : ${ansi(prefs.permissionProfile, '1', color)}`,
-        `  Authorized caps : ${effective.authorizedCapabilities.length ? ansi(effective.authorizedCapabilities.join(', '), '32', color) : ansi('(none — default blocklist active)', '2', color)}`,
+        sectionTitle('Permissions & Scoped Capabilities', color),
+        kv('Saved Profile', c(prefs.permissionProfile, '1;97', color), color),
+        kv('Authorized Caps', effective.authorizedCapabilities.length
+          ? c(effective.authorizedCapabilities.join(', '), '1;92', color)
+          : c('(none — default blocklist active)', '90', color), color),
         ...(st.running && st.record
-          ? [`  Running agent   : PID ${st.record.pid}, profile ${st.record.profile ?? st.record.mode}`]
+          ? [kv('Running Agent', `PID ${st.record.pid}, profile ${st.record.profile ?? st.record.mode}`, color)]
           : []),
-        ansi('  Remote MCP callers cannot modify profiles, capabilities, or blockedCommands.', '2', color),
+        `   ${c('Remote MCP callers cannot modify profiles, capabilities, or blockedCommands.', '90', color)}`,
         '',
-        `  ${keyBadge('1', color)} Select standard profile (default protections)`,
-        `  ${keyBadge('2', color)} Select laboratory networking profile (Linux root / Windows Admin)`,
-        `  ${keyBadge('3', color)} Authorize a scoped capability group`,
-        `  ${keyBadge('4', color)} Revoke an authorized capability group`,
-        `  ${keyBadge('5', color)} Inspect all capability groups (permitted vs restricted)`,
-        `  ${keyBadge('6', color)} Restore default permission settings`,
-        `  ${keyBadge('0', color)} Back to Main Menu`,
+        opt('1', 'Standard profile', 'default protections & saved allowlist', color),
+        opt('2', 'Lab networking', 'Linux root / Windows Admin firewall & net tools', color),
+        opt('3', 'Authorize group', 'grant a scoped local capability group', color),
+        opt('4', 'Revoke group', 'remove an authorized capability group', color),
+        opt('5', 'Inspect groups', 'list all permitted vs restricted capabilities', color),
+        opt('6', 'Restore defaults', 'reset to standard profile', color),
         '',
+        opt('0', 'Back', 'return to main menu', color),
+        '',
+        rule(color),
       ].join('\n'));
 
-      const choice = await readMenuKey('Select [0-6]: ');
+      const choice = await readMenuKey('Enter choice [0-6]');
       if (choice === null || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
-      const c = choice.trim();
+      const cChoice = choice.trim();
 
-      if (c === '1') {
+      if (cChoice === '1') {
         updateLocalConfig(({ preferences }) => {
           preferences.permissionProfile = 'standard';
           preferences.authorizedCapabilities = [];
         }, deps.brcHome, platform);
-        io.write(ansi('Selected standard permission profile.', '32', color));
+        io.write(okMsg('Selected standard permission profile.', color));
         await offerControlledRestart('Permission profile changed to standard.');
         await pauseScreen();
-      } else if (c === '2') {
-        if (await confirm('Authorize laboratory networking profile (temporary host scope + firewall/networking tools)? [y/N]: ')) {
+      } else if (cChoice === '2') {
+        if (await confirm('Authorize laboratory networking profile (temporary host scope + firewall/networking tools)?')) {
           updateLocalConfig(({ preferences }) => {
             preferences.permissionProfile = 'lab-networking';
             if (!preferences.authorizedCapabilities.includes('networking-firewall')) {
               preferences.authorizedCapabilities.push('networking-firewall');
             }
           }, deps.brcHome, platform);
-          io.write(ansi('Selected laboratory networking profile.', '32', color));
+          io.write(okMsg('Selected laboratory networking profile.', color));
           await offerControlledRestart('Permission profile changed to lab-networking.');
           await pauseScreen();
         }
-      } else if (c === '3') {
-        io.write('\nAvailable scoped capability groups:');
+      } else if (cChoice === '3') {
+        io.write('\n Available scoped capability groups:');
         CAPABILITY_GROUPS.forEach((g, idx) => {
           const active = effective.authorizedCapabilities.includes(g.id)
-            ? ansi(' [AUTHORIZED]', '32', color)
-            : ansi(' [restricted]', '2', color);
-          io.write(`  ${idx + 1}) ${g.id} (${g.riskLevel} risk)${active} - ${g.label}`);
+            ? c(' [AUTHORIZED]', '1;92', color)
+            : c(' [restricted]', '90', color);
+          io.write(`   ${c(`${idx + 1})`, '96', color)} ${g.id} (${g.riskLevel} risk)${active} - ${g.label}`);
         });
-        const pick = await io.ask('Enter number or capability id to authorize: ');
+        const pick = await io.ask(' Enter number or capability id to authorize: ');
         if (!pick || !pick.trim()) continue;
         const idx = Number.parseInt(pick.trim(), 10);
         const group = Number.isInteger(idx) && idx >= 1 && idx <= CAPABILITY_GROUPS.length
           ? CAPABILITY_GROUPS[idx - 1]
           : getCapabilityGroup(pick.trim().toLowerCase());
         if (!group) {
-          io.write(ansi('Unknown capability group.', '33', color));
+          io.write(warnMsg('Unknown capability group.', color));
           await pauseScreen();
           continue;
         }
-        io.write(`\nCapability: ${group.label} (${group.id})`);
-        io.write(`Risk level: ${group.riskLevel.toUpperCase()}`);
-        io.write(`Details:    ${group.description}`);
-        if (await confirm(`Explicitly authorize "${group.id}" locally on this host? [y/N]: `)) {
+        io.write(`\n ${c(group.label, '1;97', color)} (${group.id}) — ${group.riskLevel.toUpperCase()} RISK`);
+        io.write(` ${c(group.description, '90', color)}`);
+        if (await confirm(`Explicitly authorize "${group.id}" locally on this host?`)) {
           updateLocalConfig(({ preferences }) => {
             if (preferences.permissionProfile === 'standard') {
               preferences.permissionProfile = 'custom';
@@ -714,25 +742,25 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
               preferences.authorizedCapabilities.push(group.id);
             }
           }, deps.brcHome, platform);
-          io.write(ansi(`Authorized capability group: ${group.id}`, '32', color));
+          io.write(okMsg(`Authorized capability group: ${group.id}`, color));
           await offerControlledRestart(`Capability "${group.id}" authorized locally.`);
           await pauseScreen();
         }
-      } else if (c === '4') {
+      } else if (cChoice === '4') {
         if (!prefs.authorizedCapabilities.length) {
-          io.write('No extra capabilities are currently authorized.');
+          io.write(infoMsg('No extra capabilities are currently authorized.', color));
           await pauseScreen();
           continue;
         }
-        prefs.authorizedCapabilities.forEach((id, idx) => io.write(`  ${idx + 1}) ${id}`));
-        const pick = await io.ask('Enter number or capability id to revoke: ');
+        prefs.authorizedCapabilities.forEach((id, idx) => io.write(`   ${c(`${idx + 1})`, '96', color)} ${id}`));
+        const pick = await io.ask(' Enter number or capability id to revoke: ');
         if (!pick || !pick.trim()) continue;
         const idx = Number.parseInt(pick.trim(), 10);
         const targetId = Number.isInteger(idx) && idx >= 1 && idx <= prefs.authorizedCapabilities.length
           ? prefs.authorizedCapabilities[idx - 1]
           : pick.trim().toLowerCase();
         if (!prefs.authorizedCapabilities.includes(targetId)) {
-          io.write(ansi('Capability not found in authorized list.', '33', color));
+          io.write(warnMsg('Capability not found in authorized list.', color));
           await pauseScreen();
           continue;
         }
@@ -744,25 +772,25 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
             preferences.permissionProfile = 'standard';
           }
         }, deps.brcHome, platform);
-        io.write(ansi(`Revoked capability group: ${targetId}`, '32', color));
+        io.write(okMsg(`Revoked capability group: ${targetId}`, color));
         await offerControlledRestart(`Capability "${targetId}" revoked.`);
         await pauseScreen();
-      } else if (c === '5') {
-        io.write('\nCapability inventory:');
+      } else if (cChoice === '5') {
+        io.write('\n Capability inventory:');
         for (const g of CAPABILITY_GROUPS) {
           const isPermitted = effective.authorizedCapabilities.includes(g.id);
-          const status = isPermitted ? ansi('[PERMITTED]', '32', color) : ansi('[RESTRICTED]', '2', color);
-          io.write(`  ${status} ${g.id} (${g.riskLevel}): ${g.label}`);
-          io.write(`    Commands: ${g.commands.slice(0, 12).join(', ')}${g.commands.length > 12 ? ', ...' : ''}`);
+          const status = isPermitted ? c('[PERMITTED] ', '1;92', color) : c('[RESTRICTED]', '90', color);
+          io.write(`   ${status} ${c(g.id, '1;97', color)} (${g.riskLevel}): ${g.label}`);
+          io.write(`     ${c(g.commands.slice(0, 12).join(', ') + (g.commands.length > 12 ? ', ...' : ''), '90', color)}`);
         }
         await pauseScreen();
-      } else if (c === '6') {
-        if (await confirm('Restore default permission settings (standard profile, revoke all extra capabilities)? [y/N]: ')) {
+      } else if (cChoice === '6') {
+        if (await confirm('Restore default permission settings (standard profile, revoke all extra capabilities)?')) {
           updateLocalConfig(({ preferences }) => {
             preferences.permissionProfile = 'standard';
             preferences.authorizedCapabilities = [];
           }, deps.brcHome, platform);
-          io.write(ansi('Restored default permission settings.', '32', color));
+          io.write(okMsg('Restored default permission settings.', color));
           await offerControlledRestart('Permission settings restored to defaults.');
           await pauseScreen();
         }
@@ -784,71 +812,71 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
         color,
       }));
 
-      const choice = await readMenuKey('Select [0-6]: ');
+      const choice = await readMenuKey('Enter choice [0-6]');
       if (choice === null || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
-      const c = choice.trim();
+      const cChoice = choice.trim();
 
-      if (c === '1') {
+      if (cChoice === '1') {
         const next = !cfg.preferences.detachByDefault;
         updateLocalConfig(({ preferences }) => {
           preferences.detachByDefault = next;
         }, deps.brcHome, platform);
-        io.write(ansi(`Detached execution (--detach) set to ${next ? 'ENABLED' : 'DISABLED'}.`, '32', color));
+        io.write(okMsg(`Detached execution (--detach) set to ${next ? 'ENABLED' : 'DISABLED'}.`, color));
         await pauseScreen();
-      } else if (c === '2') {
+      } else if (cChoice === '2') {
         const currentlyLab = cfg.preferences.permissionProfile === 'lab-networking';
         if (currentlyLab) {
           updateLocalConfig(({ preferences }) => {
             preferences.permissionProfile = 'standard';
             preferences.authorizedCapabilities = preferences.authorizedCapabilities.filter((x) => x !== 'networking-firewall');
           }, deps.brcHome, platform);
-          io.write(ansi('Laboratory mode (--lab-mode) DISABLED.', '32', color));
+          io.write(okMsg('Laboratory mode (--lab-mode) DISABLED.', color));
           await offerControlledRestart('Laboratory mode disabled.');
           await pauseScreen();
         } else {
-          if (await confirm('Enable laboratory mode (--lab-mode: temporary host scope + firewall/networking tools; requires Linux root or Windows Admin)? [y/N]: ')) {
+          if (await confirm('Enable laboratory mode (--lab-mode: temporary host scope + firewall/networking tools; requires Linux root or Windows Admin)?')) {
             updateLocalConfig(({ preferences }) => {
               preferences.permissionProfile = 'lab-networking';
               if (!preferences.authorizedCapabilities.includes('networking-firewall')) {
                 preferences.authorizedCapabilities.push('networking-firewall');
               }
             }, deps.brcHome, platform);
-            io.write(ansi('Laboratory mode (--lab-mode) ENABLED.', '32', color));
+            io.write(okMsg('Laboratory mode (--lab-mode) ENABLED.', color));
             await offerControlledRestart('Laboratory mode enabled.');
             await pauseScreen();
           }
         }
-      } else if (c === '3') {
+      } else if (cChoice === '3') {
         const next = !cfg.preferences.openBrowser;
         updateLocalConfig(({ preferences }) => {
           preferences.openBrowser = next;
         }, deps.brcHome, platform);
-        io.write(ansi(`Open browser on pairing set to ${next ? 'ENABLED' : 'DISABLED (--no-browser)'}.`, '32', color));
+        io.write(okMsg(`Browser pairing set to ${next ? 'ENABLED' : 'DISABLED (--no-browser)'}.`, color));
         await pauseScreen();
-      } else if (c === '4') {
+      } else if (cChoice === '4') {
         const next = !cfg.preferences.enablePlugins;
         updateLocalConfig(({ preferences }) => {
           preferences.enablePlugins = next;
         }, deps.brcHome, platform);
-        io.write(ansi(`Default plugins set to ${next ? 'ENABLED' : 'DISABLED (--no-plugins)'}.`, '32', color));
+        io.write(okMsg(`Default plugins set to ${next ? 'ENABLED' : 'DISABLED (--no-plugins)'}.`, color));
         await offerControlledRestart('Plugin preference updated.');
         await pauseScreen();
-      } else if (c === '5') {
+      } else if (cChoice === '5') {
         if (pdf.enabled) {
-          const remove = await confirm('Disable PDF browser extension. Also remove cached files from disk? [y/N]: ');
+          const remove = await confirm('Disable PDF browser extension. Also remove cached files from disk?');
           const res = doDisablePdf(remove);
-          io.write(ansi(res.message, '32', color));
+          io.write(okMsg(res.message, color));
           await pauseScreen();
         } else {
-          if (await confirm('Install and enable the optional PDF browser extension (md-to-pdf / Chromium)? [y/N]: ')) {
-            io.write('Installing PDF browser extension...');
+          if (await confirm('Install and enable the optional PDF browser extension (md-to-pdf / Chromium)?')) {
+            io.write(infoMsg('Installing PDF browser extension...', color));
             const res = await doEnablePdf();
-            io.write(res.ok ? ansi(res.message, '32', color) : ansi(res.message, '31', color));
+            io.write(res.ok ? okMsg(res.message, color) : errMsg(res.message, color));
             await pauseScreen();
           }
         }
-      } else if (c === '6') {
-        if (await confirm('Restore all feature & permission defaults (standard profile, detached ON, plugins OFF, PDF browser OFF)? [y/N]: ')) {
+      } else if (cChoice === '6') {
+        if (await confirm('Restore all feature & permission defaults (standard profile, detached ON, plugins OFF, PDF browser OFF)?')) {
           updateLocalConfig(({ preferences }) => {
             preferences.permissionProfile = 'standard';
             preferences.authorizedCapabilities = [];
@@ -857,7 +885,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
             preferences.enablePlugins = false;
             preferences.pdfBrowserEnabled = false;
           }, deps.brcHome, platform);
-          io.write(ansi('Restored all feature and permission defaults.', '32', color));
+          io.write(okMsg('Restored all feature and permission defaults.', color));
           await offerControlledRestart('Feature defaults restored.');
           await pauseScreen();
         }
@@ -869,64 +897,66 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
     for (;;) {
       clearScreen();
       io.write([
-        ansi('  UPDATES & MAINTENANCE', '1;96', color),
-        `  Installed version : ${deps.version}`,
-        `  Package           : @belboy47/brc-agent`,
+        sectionTitle('Updates & Maintenance', color),
+        kv('Installed', c(`v${deps.version}`, '1;97', color), color),
+        kv('Package', c('@belboy47/brc-agent', '37', color), color),
         '',
-        `  ${keyBadge('1', color)} Check for & install BRC updates`,
-        `  ${keyBadge('0', color)} Back to Main Menu`,
+        opt('1', 'Check & update', 'check npm registry and install latest release', color),
         '',
+        opt('0', 'Back', 'return to main menu', color),
+        '',
+        rule(color),
       ].join('\n'));
 
-      const choice = await readMenuKey('Select [0-1]: ');
+      const choice = await readMenuKey('Enter choice [0-1]');
       if (choice === null || choice.trim() === '0' || choice.trim().toLowerCase() === 'b') return;
       if (choice.trim() !== '1') continue;
 
-      io.write('\nChecking npm registry for @belboy47/brc-agent updates...');
+      io.write('\n' + infoMsg('Checking npm registry for @belboy47/brc-agent updates...', color));
       const check = await doCheckUpdates(deps.version);
       if (!check.ok) {
-        io.write(ansi(`Update check failed: ${check.error}`, '31', color));
-        io.write('Manual update command: npm update -g @belboy47/brc-agent');
+        io.write(errMsg(`Update check failed: ${check.error}`, color));
+        io.write(infoMsg('Manual update command: npm update -g @belboy47/brc-agent', color));
         await pauseScreen();
         continue;
       }
-      io.write(`Installed version: ${check.installedVersion}`);
-      io.write(`Latest version:    ${check.latestVersion}`);
+      io.write(kv('Installed', check.installedVersion, color));
+      io.write(kv('Latest', String(check.latestVersion), color));
       if (!check.updateAvailable) {
-        io.write(ansi('You are already running the latest version.', '32', color));
+        io.write(okMsg('You are already running the latest version.', color));
         await pauseScreen();
         continue;
       }
 
       const st = getStatus();
       if (st.running && st.record) {
-        io.write(ansi(`Note: A detached agent (PID ${st.record.pid}) is running and will be stopped before updating.`, '33', color));
-        io.write('The agent will NOT be restarted automatically after the update.');
+        io.write(warnMsg(`A detached agent (PID ${st.record.pid}) is running and will be stopped before updating.`, color));
+        io.write(infoMsg('The agent will NOT be restarted automatically after the update.', color));
       }
-      if (!(await confirm(`Install @belboy47/brc-agent@${check.latestVersion} now? [y/N]: `))) {
-        io.write('Update cancelled.');
+      if (!(await confirm(`Install @belboy47/brc-agent@${check.latestVersion} now?`))) {
+        io.write(infoMsg('Update cancelled.', color));
         await pauseScreen();
         continue;
       }
 
       if (st.running) {
         const stopRes = await stopAgent();
-        io.write(stopRes.message);
+        io.write(infoMsg(stopRes.message, color));
         if (!stopRes.stopped && !stopRes.staleCleaned) {
-          io.write(ansi('Update aborted because the running agent could not be stopped cleanly.', '31', color));
+          io.write(errMsg('Update aborted because the running agent could not be stopped cleanly.', color));
           await pauseScreen();
           continue;
         }
       }
 
-      io.write(`Installing @belboy47/brc-agent@${check.latestVersion}...`);
+      io.write(infoMsg(`Installing @belboy47/brc-agent@${check.latestVersion}...`, color));
       const res = await doInstallUpdate(check.installedVersion, check.latestVersion);
       if (!res.ok) {
-        io.write(ansi(`Update failed: ${res.error}`, '31', color));
-        io.write(`Recovery command: ${res.recoveryCommand}`);
+        io.write(errMsg(`Update failed: ${res.error}`, color));
+        io.write(infoMsg(`Recovery command: ${res.recoveryCommand}`, color));
       } else {
-        io.write(ansi(`Updated to @belboy47/brc-agent@${check.latestVersion}.`, '32', color));
-        io.write('Exit and relaunch `brc` to use the new version.');
+        io.write(okMsg(`Updated to @belboy47/brc-agent@${check.latestVersion}.`, color));
+        io.write(infoMsg('Exit and relaunch `brc` to use the new version.', color));
       }
       await pauseScreen();
     }
@@ -937,7 +967,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
       clearScreen();
       const config = loadLocalConfig(deps.brcHome, platform);
       if (config.recoveredFromInvalid) {
-        io.write(ansi(`Warning: ${config.recoveredFromInvalid}`, '33', color));
+        io.write(warnMsg(config.recoveredFromInvalid, color));
       }
       const creds = loadCreds();
       const status = getStatus();
@@ -954,7 +984,7 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
         color,
       }));
 
-      const raw = await readMenuKey('Select [0-7]: ');
+      const raw = await readMenuKey('Enter choice [0-7]');
       if (raw === null) return 0;
       const choice = raw.trim();
 
@@ -974,16 +1004,16 @@ export async function runManager(deps: ManagerDeps): Promise<number> {
         const st = getStatus();
         if (st.running) {
           const stopRes = await stopAgent();
-          io.write(stopRes.message);
+          io.write(okMsg(stopRes.message, color));
         }
-        io.write('Exiting BRC manager.');
+        io.write(infoMsg('Exiting BRC manager.', color));
         return 0;
       } else if (choice === '0' || choice.toLowerCase() === 'q' || choice.toLowerCase() === 'exit') {
         const st = getStatus();
         if (st.running && st.record) {
-          io.write(ansi(`Exiting BRC manager. Detached agent (PID ${st.record.pid}) remains running.`, '32', color));
+          io.write(okMsg(`Exiting BRC manager. Detached agent (PID ${st.record.pid}) remains running.`, color));
         } else {
-          io.write('Exiting BRC manager.');
+          io.write(infoMsg('Exiting BRC manager.', color));
         }
         return 0;
       }
