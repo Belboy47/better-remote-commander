@@ -1,0 +1,8 @@
+# Only explicitly reviewed deployment files may be tracked here.
+/*
+!/.gitignore
+!/README.md
+!/app.js
+!/package.json
+!/package-lock.json
+!/deployed-js.sha256
