@@ -32,6 +32,10 @@ export interface WsClientOptions {
   onConnected?: () => void;
   /** Called when the WebSocket disconnects and enters reconnect backoff. */
   onDisconnected?: () => void;
+  /** Called when the relay closes this socket with 4409 because another agent connected with the same deviceId. */
+  onReplaced?: (reason: string) => void;
+  /** How long a welcomed connection must stay up before reconnect backoff resets (default 15s). */
+  stableResetMs?: number;
   /** Max tool calls executing at once (default 4, env BRC_MAX_CONCURRENCY, hard cap 16). */
   concurrency?: number;
   /** Max calls waiting for a slot before BUSY is returned (default 32). */
@@ -47,6 +51,8 @@ export class WsClient {
   private backoff: number = DEFAULTS.reconnectMinMs;
   private pongTimer: NodeJS.Timeout | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
+  private stableTimer: NodeJS.Timeout | null = null;
+  private readonly stableResetMs: number;
   private welcomed = false;
   /** Abort controllers of calls in flight, so a relay 'cancel' can stop work that has not started or can honour the signal. */
   private readonly inflight = new Map<string, AbortController>();
@@ -63,6 +69,7 @@ export class WsClient {
 
   constructor(private readonly opts: WsClientOptions) {
     this.log = opts.log ?? (() => {});
+    this.stableResetMs = Math.max(0, opts.stableResetMs ?? 15_000);
     const wanted = Math.floor(opts.concurrency ?? (Number(process.env.BRC_MAX_CONCURRENCY) || 4));
     this.scheduler = new OperationScheduler(Math.min(MAX_CONCURRENCY_CAP, Math.max(1, wanted)), Math.max(0, opts.queueLimit ?? 32));
     this.wsUrl = WsClient.toWsUrl(opts.relayUrl);
@@ -93,6 +100,7 @@ export class WsClient {
     this.plugins.stop();
     this.scheduler.cancelAll('Agent stopping.');
     this.clearPongTimer();
+    this.clearStableTimer();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     const ws = this.ws;
@@ -110,7 +118,6 @@ export class WsClient {
     this.ws = ws;
 
     ws.on('open', () => {
-      this.backoff = DEFAULTS.reconnectMinMs;
       this.unauthorizedCount = 0;
       this.send({ type: 'hello', protocol: BRC_PROTOCOL_VERSION, device: this.deviceInfo(), tools: this.opts.tools });
       this.armPongTimer();
@@ -129,10 +136,20 @@ export class WsClient {
     ws.on('close', (code, reason) => {
       if (this.ws !== ws) return; // stale socket (replaced or stopped)
       this.clearPongTimer();
+      this.clearStableTimer();
       this.ws = null;
       this.welcomed = false;
       this.scheduler.cancelQueued('Relay disconnected before this call started.'); // results could not be delivered anyway
       if (this.stopped) return;
+      if (code === 4409) {
+        const msg = reason?.toString() || 'replaced by newer connection';
+        this.log('error', `Disconnected (4409 ${msg}); stopping reconnects because another agent connected with the same deviceId`);
+        this.stopped = true;
+        this.plugins.stop();
+        try { this.opts.onDisconnected?.(); } catch { /* ignore */ }
+        try { this.opts.onReplaced?.(msg); } catch { /* ignore */ }
+        return;
+      }
       if (code === 4401 || code === 4403 || this.lastUnauthorized) {
         this.lastUnauthorized = false;
         void this.handleUnauthorized(code);
@@ -171,6 +188,7 @@ export class WsClient {
     switch (msg.type) {
       case 'welcome':
         this.welcomed = true;
+        this.armStableTimer();
         this.log('info', `Ready: relay ${msg.relayVersion} (protocol ${msg.protocol}); ${this.opts.tools.length} tools`);
         this.plugins.sendStatus();
         return;
@@ -253,5 +271,20 @@ export class WsClient {
   private clearPongTimer(): void {
     if (this.pongTimer) clearTimeout(this.pongTimer);
     this.pongTimer = null;
+  }
+
+  private armStableTimer(): void {
+    this.clearStableTimer();
+    const timer = setTimeout(() => {
+      this.stableTimer = null;
+      if (this.welcomed && !this.stopped) this.backoff = DEFAULTS.reconnectMinMs;
+    }, this.stableResetMs);
+    timer.unref?.();
+    this.stableTimer = timer;
+  }
+
+  private clearStableTimer(): void {
+    if (this.stableTimer) clearTimeout(this.stableTimer);
+    this.stableTimer = null;
   }
 }

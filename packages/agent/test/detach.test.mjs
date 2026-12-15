@@ -9,6 +9,9 @@ const build = process.env.BRC_TEST_AGENT_BUILD || '../dist';
 const {
   DETACH_WORKER_FLAG,
   getDetachPaths,
+  getInstanceLockPath,
+  acquireInstanceLock,
+  inspectInstanceLock,
   redactSecrets,
   parseLinuxStatStartTicks,
   isMatchingBrcProcess,
@@ -233,6 +236,67 @@ test('real subprocess stop lifecycle terminates only the registered process and 
     assert.equal(getDetachedStatus(paths, { platform: 'win32' }).running, false);
   } finally {
     try { child.kill('SIGKILL'); } catch { /* already stopped */ }
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
+test('single-instance lock prevents duplicate BRC agents and cleans stale locks', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'brc-lock-'));
+  const paths = getDetachPaths(home);
+  try {
+    // Seed a live lock owned by another PID.
+    await fs.mkdir(paths.runDir, { recursive: true });
+    const lockFile = getInstanceLockPath('dev-dup', paths);
+    await fs.writeFile(lockFile, JSON.stringify({
+      pid: 999999,
+      deviceId: 'dev-dup',
+      name: 'pc',
+      mode: 'standard',
+      detached: true,
+      procStartTicks: '42',
+      startedAt: new Date().toISOString(),
+      cliPath: '/usr/lib/node_modules/@belboy47/brc-agent/dist/cli.js',
+    }));
+
+    const liveInspector = {
+      platform: 'linux',
+      isAlive: (pid) => pid === 999999 || pid === process.pid,
+      readProcStartTicks: (pid) => (pid === 999999 ? '42' : '100'),
+      readProcCmdline: () => 'node /usr/lib/node_modules/@belboy47/brc-agent/dist/cli.js --_detached-worker',
+    };
+    const blocked = acquireInstanceLock({
+      deviceId: 'dev-dup',
+      name: 'pc',
+      mode: 'standard',
+      detached: false,
+      paths,
+      inspector: liveInspector,
+    });
+    assert.equal(blocked.acquired, false);
+    assert.equal(blocked.owner?.pid, 999999);
+
+    // Once the previous PID dies, acquiring cleans the stale lock and succeeds.
+    const deadInspector = {
+      platform: 'linux',
+      isAlive: (pid) => pid === process.pid,
+      readProcStartTicks: () => '100',
+      readProcCmdline: () => 'node /usr/lib/node_modules/@belboy47/brc-agent/dist/cli.js',
+    };
+    const acquired = acquireInstanceLock({
+      deviceId: 'dev-dup',
+      name: 'pc',
+      mode: 'standard',
+      detached: false,
+      paths,
+      inspector: deadInspector,
+    });
+    assert.equal(acquired.acquired, true);
+    assert.equal(acquired.owner?.pid, process.pid);
+    assert.equal(inspectInstanceLock('dev-dup', paths, deadInspector).active, true);
+
+    acquired.release?.();
+    assert.equal(inspectInstanceLock('dev-dup', paths, deadInspector).active, false);
+  } finally {
     await fs.rm(home, { recursive: true, force: true });
   }
 });

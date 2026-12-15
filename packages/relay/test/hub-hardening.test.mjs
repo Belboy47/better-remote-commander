@@ -64,3 +64,11 @@ test('per-device and backpressure limits reject without dispatching',async()=>{
   const hub2=new DeviceHub('t',()=>{});const s2=online(hub2);s2.bufferedAmount=9*1024*1024;
   const before=s2.sent.length;await assert.rejects(hub2.call('d1','echo',{}),/RELAY_BACKPRESSURE/);assert.equal(s2.sent.length,before);hub2.close();
 });
+test('duplicate deviceId connection closes replaced socket with 4409',()=>{
+  const hub=new DeviceHub('t',()=>{});
+  const first=online(hub,'d1');
+  const second=online(hub,'d1');
+  assert.equal(first.closed,4409);
+  assert.equal(second.closed,null);
+  hub.close();
+});

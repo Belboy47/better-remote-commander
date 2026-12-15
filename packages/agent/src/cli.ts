@@ -38,6 +38,7 @@ import { consoleBanner, controlHint, connectionPanel, recentActivity, type Agent
 import {
   DETACH_NONCE_ENV,
   DETACH_WORKER_FLAG,
+  acquireInstanceLock,
   consumeDetachHandoff,
   getDetachedStatus,
   inspectDetachedInstance,
@@ -50,7 +51,7 @@ import {
   validateDetachLaunch,
 } from './runtime/detach.js';
 
-const AGENT_VERSION = '3.1.3';
+const AGENT_VERSION = '3.1.4';
 
 function arg(name: string, env?: string, def?: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -404,6 +405,27 @@ if (detachMode) {
   process.exit(0);
 }
 
+const cliFilePath = fileURLToPath(new URL('./cli.js', import.meta.url));
+const instanceLock = acquireInstanceLock({
+  deviceId: creds.deviceId,
+  name: creds.name,
+  mode: labMode ? 'lab' : 'standard',
+  detached: detachedWorker,
+  cliPath: cliFilePath,
+});
+if (!instanceLock.acquired) {
+  const ownerDesc = instanceLock.owner
+    ? `PID ${instanceLock.owner.pid}, ${instanceLock.owner.detached ? 'detached' : 'foreground'}`
+    : 'another process';
+  console.error(
+    `Another BRC agent is already running for device "${creds.name}" [${creds.deviceId}] (${ownerDesc}). Stop it first (e.g. "brc --stop") before starting another instance.`,
+  );
+  await activity.close();
+  process.exit(1);
+}
+let releaseInstanceLock: (() => void) | undefined = instanceLock.release;
+process.once('exit', () => releaseInstanceLock?.());
+
 if (detachedWorker) {
   const { configManager } = await import('./core/config-manager.js');
   await configManager.init();
@@ -418,7 +440,7 @@ if (detachedWorker) {
     relayUrl: creds.relayUrl,
     deviceId: creds.deviceId,
     version: AGENT_VERSION,
-    cliPath: fileURLToPath(new URL('./cli.js', import.meta.url)),
+    cliPath: cliFilePath,
     argvSummary: process.argv.slice(2).filter((a) => a !== DETACH_WORKER_FLAG && a !== '--token'),
   });
 }
@@ -485,6 +507,11 @@ function start(c: DeviceCredentials): void {
     },
     onDisconnected: () => {
       if (detachedWorker) updateDetachedRelayState('reconnecting');
+    },
+    onReplaced: (reason) => {
+      if (shuttingDown || client !== next) return;
+      log('error', `Another BRC agent connected with the same deviceId (${reason}); stopping this instance to prevent a reconnect loop.`);
+      shutdown('Replaced by another BRC agent instance');
     },
     onUnauthorized: async () => {
       if (shuttingDown || client !== next) return true;
@@ -560,6 +587,7 @@ function shutdown(reason: string): void {
   // Persist debounced background config writes (usage stats) and stop plugin processes, bounded wait.
   const exit = () => {
     if (detachedWorker) removeStateFileIfUnownedOrMatching(undefined, process.pid);
+    releaseInstanceLock?.();
     process.exit(0);
   };
   const timer = setTimeout(exit, 2500);

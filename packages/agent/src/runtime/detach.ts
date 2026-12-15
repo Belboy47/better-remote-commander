@@ -387,6 +387,172 @@ export function registerDetachedProcess(
   return record;
 }
 
+export interface InstanceLockRecord {
+  pid: number;
+  deviceId: string;
+  name?: string;
+  mode: 'standard' | 'lab';
+  detached: boolean;
+  procStartTicks?: string;
+  winCreationDate?: string;
+  startedAt: string;
+  cliPath?: string;
+}
+
+export interface InstanceLockResult {
+  acquired: boolean;
+  lockFile: string;
+  owner?: InstanceLockRecord;
+  release?: () => void;
+}
+
+export function getInstanceLockPath(deviceId: string, paths: DetachPaths = getDetachPaths()): string {
+  const safeId = deviceId.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) || 'default';
+  return path.join(paths.runDir, `instance-${safeId}.lock`);
+}
+
+function readInstanceLockRecord(lockFile: string): InstanceLockRecord | null {
+  try {
+    if (!fs.existsSync(lockFile)) return null;
+    const parsed = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+    if (!parsed || typeof parsed.pid !== 'number' || !Number.isInteger(parsed.pid)) return null;
+    return parsed as InstanceLockRecord;
+  } catch {
+    return null;
+  }
+}
+
+function isLockRecordActive(record: InstanceLockRecord, inspector: ProcessInspector = {}): boolean {
+  const asDetached: DetachedAgentRecord = {
+    pid: record.pid,
+    procStartTicks: record.procStartTicks,
+    winCreationDate: record.winCreationDate,
+    mode: record.mode ?? 'standard',
+    name: record.name ?? '',
+    relayUrl: '',
+    deviceId: record.deviceId,
+    version: '',
+    startedAt: record.startedAt ?? '',
+    logFile: '',
+    cliPath: record.cliPath ?? 'cli.js',
+    argvSummary: [],
+  };
+  return isMatchingBrcProcess(asDetached, inspector);
+}
+
+/** Check whether another BRC process currently holds the single-instance lock for `deviceId`. */
+export function inspectInstanceLock(
+  deviceId: string,
+  paths: DetachPaths = getDetachPaths(),
+  inspector: ProcessInspector = {},
+  cleanStale = true,
+): { active: boolean; lockFile: string; owner?: InstanceLockRecord } {
+  const lockFile = getInstanceLockPath(deviceId, paths);
+  if (!fs.existsSync(lockFile)) return { active: false, lockFile };
+  const owner = readInstanceLockRecord(lockFile);
+  if (!owner) {
+    try {
+      const st = fs.statSync(lockFile);
+      // Freshly created lock still being written by another process: treat as active.
+      if (Date.now() - st.mtimeMs < 2_000) return { active: true, lockFile };
+      if (cleanStale) fs.unlinkSync(lockFile);
+    } catch { /* ignore */ }
+    return { active: false, lockFile };
+  }
+  if (owner.pid === process.pid) return { active: true, lockFile, owner };
+  if (isLockRecordActive(owner, inspector)) {
+    return { active: true, lockFile, owner };
+  }
+  if (cleanStale) {
+    try {
+      const current = readInstanceLockRecord(lockFile);
+      if (!current || current.pid === owner.pid) fs.unlinkSync(lockFile);
+    } catch { /* ignore */ }
+  }
+  return { active: false, lockFile };
+}
+
+/**
+ * Atomically acquire a cross-platform single-instance lock for `deviceId` (Windows, Linux, macOS, Termux).
+ * Uses `O_CREAT | O_EXCL` so two concurrent launches cannot both succeed, and automatically cleans up
+ * stale locks left behind by crashed processes.
+ */
+export function acquireInstanceLock(opts: {
+  deviceId: string;
+  name?: string;
+  mode: 'standard' | 'lab';
+  detached: boolean;
+  cliPath?: string;
+  paths?: DetachPaths;
+  inspector?: ProcessInspector;
+}): InstanceLockResult {
+  const paths = opts.paths ?? getDetachPaths();
+  const inspector = opts.inspector ?? {};
+  const lockFile = getInstanceLockPath(opts.deviceId, paths);
+  ensurePrivateDir(paths.runDir);
+
+  const readTicks = inspector.readProcStartTicks ?? readLinuxProcStartTicks;
+  const readWin = inspector.readWinProcInfo ?? readWindowsProcInfo;
+  const plat = inspector.platform ?? process.platform;
+  const winInfo = plat === 'win32' ? readWin(process.pid) : undefined;
+  const record: InstanceLockRecord = {
+    pid: process.pid,
+    deviceId: opts.deviceId,
+    name: opts.name,
+    mode: opts.mode,
+    detached: opts.detached,
+    procStartTicks: readTicks(process.pid),
+    ...(winInfo?.creationDate ? { winCreationDate: winInfo.creationDate } : {}),
+    startedAt: new Date().toISOString(),
+    cliPath: opts.cliPath,
+  };
+
+  const makeRelease = () => {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      try {
+        const current = readInstanceLockRecord(lockFile);
+        if (current && current.pid !== process.pid) return;
+        fs.unlinkSync(lockFile);
+      } catch { /* already removed */ }
+    };
+  };
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const fd = fs.openSync(
+        lockFile,
+        fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
+        0o600,
+      );
+      try {
+        fs.writeFileSync(fd, JSON.stringify(record, null, 2) + '\n', 'utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (process.platform !== 'win32') {
+        try { fs.chmodSync(lockFile, 0o600); } catch { /* best effort */ }
+      }
+      return { acquired: true, lockFile, owner: record, release: makeRelease() };
+    } catch (err: any) {
+      if (err?.code !== 'EEXIST') throw err;
+      const inspected = inspectInstanceLock(opts.deviceId, paths, inspector, true);
+      if (inspected.active) {
+        if (inspected.owner?.pid === process.pid) {
+          return { acquired: true, lockFile, owner: inspected.owner, release: makeRelease() };
+        }
+        return { acquired: false, lockFile, owner: inspected.owner };
+      }
+      // Stale lock was cleaned; retry atomic creation.
+    }
+  }
+
+  const finalOwner = readInstanceLockRecord(lockFile) ?? undefined;
+  return { acquired: false, lockFile, owner: finalOwner };
+}
+
 export interface LaunchDetachedResult {
   ok: boolean;
   record?: DetachedAgentRecord;
@@ -414,6 +580,16 @@ export async function launchDetachedAgent(opts: {
     return {
       ok: false,
       error: `A detached BRC agent is already running (PID ${existing.record.pid}, mode: ${existing.record.mode}, device: "${existing.record.name}"). Use --status to inspect or --stop before starting another instance.`,
+    };
+  }
+  const existingLock = inspectInstanceLock(opts.deviceId, paths, inspector, true);
+  if (existingLock.active && existingLock.owner?.pid !== process.pid) {
+    const ownerDesc = existingLock.owner
+      ? `PID ${existingLock.owner.pid}, ${existingLock.owner.detached ? 'detached' : 'foreground'}`
+      : 'another process';
+    return {
+      ok: false,
+      error: `A BRC agent is already running for device "${opts.name}" [${opts.deviceId}] (${ownerDesc}). Stop it before starting another instance.`,
     };
   }
   const cleanedStalePid = existing.state === 'stale' ? existing.record.pid : undefined;
@@ -490,6 +666,14 @@ export async function launchDetachedAgent(opts: {
         child.unref();
         return { ok: true, record: rec, cleanedStalePid };
       }
+      // Terminate the uninitialized child so a timed-out launch never leaks a duplicate background worker.
+      try {
+        const sendSignal = inspector.sendSignal ?? ((pid: number, sig: NodeJS.Signals) => process.kill(pid, sig));
+        sendSignal(child.pid, 'SIGTERM');
+        await new Promise((r) => setTimeout(r, 200));
+        if (defaultIsAlive(child.pid)) sendSignal(child.pid, 'SIGKILL');
+      } catch { /* already exited */ }
+      removeStateFileIfUnownedOrMatching(paths, child.pid);
     }
     try { fs.unlinkSync(paths.handoffFile); } catch { /* ignore */ }
     return {

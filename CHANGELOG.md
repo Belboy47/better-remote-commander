@@ -2,6 +2,16 @@
 
 All notable changes to this independently maintained Better Remote Commander (BRC) project are documented in this file.
 
+## [3.1.4] - 2026-12-15
+
+### Fixed
+- **Cross-platform single-instance lock & orphan worker cleanup (`packages/agent/src/runtime/detach.ts`, `packages/agent/src/cli.ts`)**:
+  - Added atomic per-`deviceId` lock acquisition (`O_CREAT | O_EXCL` on `$BRC_HOME/run/instance-<deviceId>.lock`) across Windows, Linux, macOS, and Termux so two foreground or detached BRC agents can no longer run concurrently with the same `deviceId` and kick each other off the relay.
+  - Terminated slow-starting detached children on startup timeout instead of leaving orphan background workers running.
+- **Relay duplicate-connection eviction & stability-gated reconnect backoff (`packages/relay/src/device-hub.ts`, `packages/agent/src/transport/ws-client.ts`, `packages/agent/src/cli.ts`)**:
+  - Updated the relay to close replaced device sockets with explicit close code `4409` (`replaced by newer connection`) instead of abrupt termination (`1006`).
+  - Stopped agent reconnect loops on `4409` eviction and gated reconnect backoff reset behind a 15-second post-`welcome` stability window to prevent 1-second thrashing against older relays.
+
 ## [3.1.3] - 2026-12-05
 
 ### Added

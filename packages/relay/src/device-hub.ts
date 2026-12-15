@@ -93,8 +93,19 @@ export class DeviceHub {
         deviceId = msg.device.deviceId;
         const prev = this.devices.get(deviceId);
         if (prev && prev.socket !== socket) {
-          this.log('info', `device ${deviceId} reconnected; closing stale socket`);
-          prev.socket.terminate();
+          this.log('info', `device ${deviceId} reconnected; closing replaced socket`);
+          const stale = prev.socket;
+          try {
+            stale.close(4409, 'replaced by newer connection');
+          } catch {
+            stale.terminate();
+          }
+          const forceClose = setTimeout(() => {
+            if (stale.readyState !== 3) {
+              try { stale.terminate(); } catch { /* ignore */ }
+            }
+          }, 1_000);
+          forceClose.unref?.();
         }
         this.devices.set(deviceId, { info: msg.device, tools: msg.tools, ownerId, connectedAt: Date.now(), lastSeen: Date.now(), socket });
         this.sendTo(socket, { type: 'welcome', protocol: BRC_PROTOCOL_VERSION, relayVersion: this.relayVersion, serverTime: Date.now() });
